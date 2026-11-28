@@ -51,6 +51,9 @@ enum SurfaceSAMFeature : UInt32 {
 #define SSH_RESPONSE_TIMEOUT    1000                // ms after the ACK until a request without response fails
 #define SSH_REQUEST_TRIES       3                   // attempts for a request that timed out
 #define SSH_NUB_PUBLISH_DELAY   20000               // ms, overridable with "NubPublishDelay"
+#define SSH_UART_WAIT_TIME      120                 // s to wait for the UART, it can come up 30s+ into boot
+#define SSH_UART_SETTLE_TIME    3                   // s to keep looking for the UART named by ACPI
+#define SSH_GPIO_WAIT_TIME      10000000000ULL      // ns to wait for the GPIO controller
 
 class EXPORT SurfaceSerialHubClient : public IOService {
     OSDeclareAbstractStructors(SurfaceSerialHubClient);
@@ -66,6 +69,7 @@ public:
 
 class SurfaceBatteryNub;
 class SurfaceHIDNub;
+struct SurfaceModelConfig;
 
 class EXPORT SurfaceSerialHubDriver : public IOService {
     OSDeclareDefaultStructors(SurfaceSerialHubDriver);
@@ -290,6 +294,8 @@ private:
     IOReturn getDeviceResources();
 
     void detectFeatures();
+
+    const SurfaceModelConfig *findPlatformHub();
 
     VoodooUARTController* getUARTController();
 
