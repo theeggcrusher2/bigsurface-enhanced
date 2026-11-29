@@ -100,6 +100,9 @@ class EXPORT VoodooUARTController : public IOService {
      */
     bool matchesACPIPath(const char *resource_source);
 
+    /* Log the register state, for clients whose peer does not answer */
+    void logState();
+
  protected:
     VoodooUARTPhysicalDevice device;
 
@@ -123,6 +126,7 @@ class EXPORT VoodooUARTController : public IOService {
     bool ready {false};
     bool polling {false};
     volatile bool interrupt_seen {false};
+    volatile UInt32 interrupt_count {0};
     IOSimpleLock* ier_lock {nullptr};   // orders IER writes with the interrupt filter
     bool irq_masked {false};            // the filter masked the UART, the handler has not run yet
 
@@ -171,6 +175,8 @@ class EXPORT VoodooUARTController : public IOService {
     void startPolling();
 
     void finishTransfer();
+
+    IOReturn logStateGated();
 
     void toggleInterruptType(UInt32 type, bool enable);
 };

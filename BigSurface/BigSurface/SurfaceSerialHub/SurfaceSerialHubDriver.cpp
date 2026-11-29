@@ -907,6 +907,7 @@ void SurfaceSerialHubDriver::bringUp(IOTimerEventSource *sender) {
 
     if (getResponse(SSH_TC_SAM, SSH_TID_PRIMARY, 0, SSH_CID_SAM_VERSION, nullptr, 0, true, reinterpret_cast<UInt8 *>(&version), 4) != kIOReturnSuccess) {
         LOG("Failed to get SAM version! UART probably misconfigured!");
+        uart_controller->logState();
         goto exit_connected;
     }
     LOG("SAM version %u.%u.%u", (version >> 24) & 0xff, (version >> 8) & 0xffff, version & 0xff);

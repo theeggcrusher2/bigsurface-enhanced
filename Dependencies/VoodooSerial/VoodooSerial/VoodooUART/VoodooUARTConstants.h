@@ -22,6 +22,8 @@
 #define UART_UPDATE_CLK     BIT(31)
 #define UART_CLK_DIV_MAX    0x7FFF
 #define CALC_CLK(M, N)      ((((N)&UART_CLK_DIV_MAX)<<16)|(((M)&UART_CLK_DIV_MAX)<<1))
+#define DW_UART_TFL         (0x20<<REG_SHIFT)   /* Transmit FIFO Level */
+#define DW_UART_RFL         (0x21<<REG_SHIFT)   /* Receive FIFO Level */
 
 /* Input clock of the LPSS UART block, see the IOKit personalities */
 #define UART_CLK_RATE_KEY       "UARTClkRate"

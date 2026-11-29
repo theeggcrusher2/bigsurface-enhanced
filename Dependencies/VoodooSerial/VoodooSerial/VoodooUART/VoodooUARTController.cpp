@@ -230,9 +230,18 @@ void VoodooUARTController::startUARTClock() {
     if (!m || !n)
         m = n = 1;
 
+    /*
+     * The divider is only latched on a rising edge of the update bit, which stays set after a
+     * write. Clear it with the new M/N first, then set it, like Linux' byt_set_termios() (and
+     * the clk framework, which gates the update clock around clk_set_rate()). Writing both at
+     * once only works the first time: the clock is programmed again when a client connects,
+     * and that would leave the UART at the default rate.
+     */
     // m and n are bounded by UART_CLK_DIV_MAX
-    writeRegister(UART_UPDATE_CLK | CALC_CLK((UInt32)m, (UInt32)n) | UART_ENABLE_CLK, LPSS_PRIV + LPSS_UART_CLK);
-    DBG_LOG("UART clock %u Hz * %llu / %llu = %llu Hz for %llu baud", clock_rate, m, n, clock_rate * m / n, baud);
+    UInt32 clk = CALC_CLK((UInt32)m, (UInt32)n) | UART_ENABLE_CLK;
+    writeRegister(clk, LPSS_PRIV + LPSS_UART_CLK);
+    writeRegister(clk | UART_UPDATE_CLK, LPSS_PRIV + LPSS_UART_CLK);
+    DBG_LOG("UART clock %u Hz * %llu / %llu = %llu Hz for %llu baud (reg 0x%08x)", clock_rate, m, n, clock_rate * m / n, baud, readRegister(LPSS_PRIV + LPSS_UART_CLK));
 }
 
 void VoodooUARTController::stopUARTClock() {
@@ -825,7 +834,26 @@ bool VoodooUARTController::filterInterrupt(IOFilterInterruptEventSource* sender)
     irq_masked = true;
     IOSimpleLockUnlock(ier_lock);
     interrupt_seen = true;
+    interrupt_count++;
     return true;
+}
+
+void VoodooUARTController::logState() {
+    if (command_gate)
+        command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &VoodooUARTController::logStateGated));
+}
+
+IOReturn VoodooUARTController::logStateGated() {
+    if (!device.mmap) {
+        LOG("State: not mapped (state %d)", device.state);
+        return kIOReturnSuccess;
+    }
+    LOG("State: %s, %u interrupts, ready %d, clock reg 0x%08x, baud %u", polling ? "polling" : "PCI interrupt",
+        interrupt_count, ready, readRegister(LPSS_PRIV + LPSS_UART_CLK), bus.baud_rate);
+    LOG("State: LCR 0x%02x IER 0x%02x MCR 0x%02x LSR 0x%02x MSR 0x%02x USR 0x%02x TFL %u RFL %u",
+        readRegister(DW_UART_LCR), readRegister(DW_UART_IER), readRegister(DW_UART_MCR), readRegister(DW_UART_LSR),
+        readRegister(DW_UART_MSR), readRegister(DW_UART_USR), readRegister(DW_UART_TFL), readRegister(DW_UART_RFL));
+    return kIOReturnSuccess;
 }
 
 void VoodooUARTController::interruptOccurred(IOInterruptEventSource* sender, int count) {
