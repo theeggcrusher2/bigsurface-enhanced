@@ -113,6 +113,9 @@ static bool acpi_segments_equal(const char *a, size_t a_len, const char *b, size
 bool VoodooUARTController::init(OSDictionary* properties) {
     if (!super::init(properties))
         return false;
+    ier_lock = IOSimpleLockAlloc();
+    if (!ier_lock)
+        return false;
     memset(&bus, 0, sizeof(VoodooUARTBus));
     memset(&device, 0, sizeof(VoodooUARTPhysicalDevice));
     device.state = UART_IDLE;
@@ -121,6 +124,10 @@ bool VoodooUARTController::init(OSDictionary* properties) {
 }
 
 void VoodooUARTController::free() {
+    if (ier_lock) {
+        IOSimpleLockFree(ier_lock);
+        ier_lock = nullptr;
+    }
     super::free();
 }
 
@@ -343,11 +350,15 @@ void VoodooUARTController::stop(IOService *provider) {
 }
 
 void VoodooUARTController::toggleInterruptType(UInt32 type, bool enable) {
+    // While the filter has the UART masked only update the cache, the handler restores IER
+    IOInterruptState is = IOSimpleLockLockDisableInterrupt(ier_lock);
     if (enable)
         ier |= type;
     else
         ier &= ~type;
-    writeRegister(ier, DW_UART_IER);
+    if (!irq_masked)
+        writeRegister(ier, DW_UART_IER);
+    IOSimpleLockUnlockEnableInterrupt(ier_lock, is);
 }
 
 inline UInt32 VoodooUARTController::readRegister(int offset) {
@@ -573,9 +584,14 @@ IOReturn VoodooUARTController::prepareCommunication() {
     }
     ready = true;
 
+    irq_masked = false;
     if (bus.flow_control)
         toggleInterruptType(UART_IER_ENABLE_MODEM_STA_INT, true);
-    toggleInterruptType(UART_IER_ENABLE_RX_AVAIL_INT | UART_IER_ENABLE_ERR_INT, true);
+    /*
+     * Programmable THRE mode stays on while the UART is open: with it LSR[5] reports a full TX
+     * FIFO, without it an empty THR, and the transmit loop relies on the first meaning.
+     */
+    toggleInterruptType(UART_IER_ENABLE_RX_AVAIL_INT | UART_IER_ENABLE_ERR_INT | UART_IER_ENABLE_THRE_INT_MODE, true);
 
     // Surface Pro 6 quirk, wait for UART to sync
     if (device.device_id == 0x9d27)
@@ -600,7 +616,10 @@ void VoodooUARTController::startPolling() {
     setProperty("Interrupt Mode", "Polling (no interrupt)");
     fcr = (fcr & ~UART_FCR_R_TRIG_MASK) | UART_FCR_R_TRIG_TWO_LESS;
     writeRegister(fcr, DW_UART_FCR);
+    IOInterruptState is = IOSimpleLockLockDisableInterrupt(ier_lock);
+    irq_masked = false;
     writeRegister(ier, DW_UART_IER);
+    IOSimpleLockUnlockEnableInterrupt(ier_lock, is);
     device.state = UART_ACTIVE;
     clock_get_uptime(&last_activate_time);
     interrupt_simulator->enable();
@@ -622,6 +641,7 @@ IOReturn VoodooUARTController::stopCommunication() {
     writeRegister(0, DW_UART_IER);
     if (interrupt_source)
         interrupt_source->disable();     // also waits for a filter running on another CPU
+    irq_masked = false;
 
     //Clear the interrupt registers.
     readRegister(DW_UART_LSR);
@@ -679,7 +699,7 @@ void VoodooUARTController::finishTransfer() {
     bus.tx_buffer = nullptr;
     bus.tx_buffer_len = 0;
     tx_done = tx_started;
-    toggleInterruptType(UART_IER_ENABLE_TX_EMPTY_INT | UART_IER_ENABLE_THRE_INT_MODE, false);
+    toggleInterruptType(UART_IER_ENABLE_TX_EMPTY_INT, false);
     command_gate->commandWakeup(&write_complete);
 }
 
@@ -701,7 +721,7 @@ IOReturn VoodooUARTController::transmitDataGated(UInt8* buffer, UInt16* length) 
     UInt32 id = ++tx_started;
     bus.tx_buffer = buffer;
     bus.tx_buffer_len = *length;
-    toggleInterruptType(UART_IER_ENABLE_TX_EMPTY_INT | UART_IER_ENABLE_THRE_INT_MODE, true);
+    toggleInterruptType(UART_IER_ENABLE_TX_EMPTY_INT, true);
     /*
      * Fill the FIFO right away, the THRE interrupt (or the next poll) sends the rest. Until
      * the first interrupt was seen, leave the start to the interrupt: enabling THRE with an
@@ -709,12 +729,14 @@ IOReturn VoodooUARTController::transmitDataGated(UInt8* buffer, UInt16* length) 
      */
     if (polling || interrupt_seen)
         transmitAndReceiveData();
-    if (polling && tx_done != id)
+    // Ids only grow, a later transfer finishing also means ours is done
+#define TX_PENDING  ((SInt32)(tx_done - id) < 0)
+    if (polling && TX_PENDING)
         interrupt_simulator->setTimeoutMS(UART_ACTIVE_TIMEOUT);
 
-    while (ready && tx_done != id) {
+    while (ready && TX_PENDING) {
         sleep = command_gate->commandSleep(&write_complete, deadline, THREAD_INTERRUPTIBLE);
-        if (sleep == THREAD_TIMED_OUT && tx_done != id && !polling && !interrupt_seen) {
+        if (sleep == THREAD_TIMED_OUT && TX_PENDING && !polling && !interrupt_seen) {
             startPolling();
             transmitAndReceiveData();
             clock_absolutetime_interval_to_deadline(abstime, &deadline);
@@ -724,12 +746,14 @@ IOReturn VoodooUARTController::transmitDataGated(UInt8* buffer, UInt16* length) 
             break;
     }
 
-    if (tx_done != id) {
+    if (TX_PENDING) {
         // Timed out or interrupted: never touch the caller's buffer after returning
-        finishTransfer();
+        if (tx_started == id)
+            finishTransfer();
         LOG("%s waiting for transfer request", sleep == THREAD_TIMED_OUT ? "Timeout" : "Interrupted");
         return sleep == THREAD_TIMED_OUT ? kIOReturnTimeout : kIOReturnAborted;
     }
+#undef TX_PENDING
     return ready ? kIOReturnSuccess : kIOReturnNotReady;
 }
 
@@ -739,7 +763,7 @@ void VoodooUARTController::transmitAndReceiveData() {
     if (bus.tx_buffer_len) {
         device.state = UART_ACTIVE;
         clock_get_uptime(&last_activate_time);
-        // With programmable THRE interrupt mode enabled, LSR[5] reports a full TX FIFO
+        // Programmable THRE mode is on (also while masked), so LSR[5] reports a full TX FIFO
         if (!(lsr&UART_LSR_TX_FIFO_FULL)) {
             do {
                 writeRegister(*bus.tx_buffer++, DW_UART_TX);
@@ -786,27 +810,37 @@ bool VoodooUARTController::filterInterrupt(IOFilterInterruptEventSource* sender)
      */
     if (!ready || !device.mmap)
         return false;
+    IOSimpleLockLock(ier_lock);
     UInt32 iir = readRegister(DW_UART_IIR) & UART_IIR_INT_MASK;
-    if (iir == UART_IIR_NO_INT)
+    if (iir == UART_IIR_NO_INT) {
+        IOSimpleLockUnlock(ier_lock);
         return false;
+    }
     if (iir == UART_IIR_BUSY_DETECT)
         readRegister(DW_UART_USR);      // clears it
-    writeRegister(0, DW_UART_IER);
+    else if (iir == UART_IIR_CHAR_TIMEOUT_INT && !(readRegister(DW_UART_LSR) & (UART_LSR_DATA_READY|UART_LSR_BREAK_INT)))
+        readRegister(DW_UART_RX);       // DesignWare can signal an RX timeout without data, like Linux' dw8250_handle_irq()
+    // Keep programmable THRE mode, it decides what LSR[5] means
+    writeRegister(ier & UART_IER_ENABLE_THRE_INT_MODE, DW_UART_IER);
+    irq_masked = true;
+    IOSimpleLockUnlock(ier_lock);
     interrupt_seen = true;
     return true;
 }
 
 void VoodooUARTController::interruptOccurred(IOInterruptEventSource* sender, int count) {
-    if (!ready || device.state == UART_SLEEP || polling)
-        return;
-    for (int i = 0; i < UART_SERVICE_ROUNDS; i++) {
+    bool serve = ready && device.state != UART_SLEEP && !polling;
+    for (int i = 0; serve && i < UART_SERVICE_ROUNDS; i++) {
         transmitAndReceiveData();
         if (!(readRegister(DW_UART_LSR) & (UART_LSR_DATA_READY|UART_LSR_BREAK_INT)))
             break;
     }
     // Unmask; anything that arrived meanwhile raises the interrupt again
-    if (ready)
+    IOInterruptState is = IOSimpleLockLockDisableInterrupt(ier_lock);
+    irq_masked = false;
+    if (serve)
         writeRegister(ier, DW_UART_IER);
+    IOSimpleLockUnlockEnableInterrupt(ier_lock, is);
 }
 
 void VoodooUARTController::simulateInterrupt(IOTimerEventSource* timer) {

@@ -123,6 +123,8 @@ class EXPORT VoodooUARTController : public IOService {
     bool ready {false};
     bool polling {false};
     volatile bool interrupt_seen {false};
+    IOSimpleLock* ier_lock {nullptr};   // orders IER writes with the interrupt filter
+    bool irq_masked {false};            // the filter masked the UART, the handler has not run yet
 
     UInt16 fifo_size {0};
     UInt32 clock_rate {0};

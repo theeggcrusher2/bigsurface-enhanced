@@ -328,7 +328,7 @@ IOReturn SurfaceSerialHubDriver::sendControlFrame(UInt8 type, UInt8 seq_id) {
     msg->frame_crc = crc_ccitt_false(CRC_INITIAL, buffer+2, sizeof(SurfaceSerialFrame));
     buffer[SSH_MSG_LEN_HEADER] = 0xFF;
     buffer[SSH_MSG_LEN_HEADER+1] = 0xFF;
-    return uart_controller->transmitData(buffer, sizeof(buffer));
+    return uart_controller ? uart_controller->transmitData(buffer, sizeof(buffer)) : kIOReturnNotReady;
 }
 
 UInt16 SurfaceSerialHubDriver::sendCommand(UInt8 tc, UInt8 tid, UInt8 iid, UInt8 cid, UInt8 *payload, UInt16 payload_len, bool seq) {
@@ -513,7 +513,7 @@ void SurfaceSerialHubDriver::transmitNextPacket() {
         queue_remove_first(&tx_queue, pkt, Packet *, entry);
         tx_inflight = pkt;
         pkt->tries = 1;
-        if (uart_controller->transmitData(pkt->buffer, pkt->len) != kIOReturnSuccess)
+        if (!uart_controller || uart_controller->transmitData(pkt->buffer, pkt->len) != kIOReturnSuccess)
             DBG_LOG("Sending SEQ packet %d failed, will retry", pkt->seq_id);
         retransmit_timer->setTimeoutMS(SSH_ACK_TIMEOUT);
     }
@@ -550,7 +550,7 @@ void SurfaceSerialHubDriver::retransmitTimeout(IOTimerEventSource *timer) {
 
     pkt->tries++;
     DBG_LOG("Resending packet %d, try %d", pkt->seq_id, pkt->tries);
-    if (uart_controller->transmitData(pkt->buffer, pkt->len) != kIOReturnSuccess)
+    if (!uart_controller || uart_controller->transmitData(pkt->buffer, pkt->len) != kIOReturnSuccess)
         DBG_LOG("Resending SEQ packet %d failed", pkt->seq_id);
     retransmit_timer->setTimeoutMS(SSH_ACK_TIMEOUT);
 }
@@ -840,17 +840,15 @@ bool SurfaceSerialHubDriver::uartPublished(void *refCon, IOService *service, ION
         return true;
 
     /*
-     * Newer platforms expose several LPSS UARTs: take the one named by the ResourceSource of
-     * our UartSerialBusV2 descriptor. A UART without an ACPI path cannot be told apart, so
-     * it is accepted, as is any UART when the descriptor names none.
+     * Newer platforms expose several LPSS UARTs: take only the one named by the ResourceSource
+     * of our UartSerialBusV2 descriptor. SAM's UART is always described in ACPI, so a UART
+     * without an ACPI path is not it. Any UART is taken when the descriptor names none.
      */
     if (uart_resource_source[0] && !uart->matchesACPIPath(uart_resource_source)) {
         IOService *pci = uart->getProvider();
         OSString *path = pci ? OSDynamicCast(OSString, pci->getProperty("acpi-path")) : nullptr;
-        if (path) {
-            LOG("UART %s (%s) is not %s, ignoring it", uart->getName(), path->getCStringNoCopy(), uart_resource_source);
-            return true;
-        }
+        LOG("UART %s (%s) is not %s, ignoring it", uart->getName(), path ? path->getCStringNoCopy() : "no ACPI path", uart_resource_source);
+        return true;
     }
     command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::setUARTGated), uart);
     return true;
@@ -941,7 +939,11 @@ void SurfaceSerialHubDriver::bringUp(IOTimerEventSource *sender) {
 exit_connected:
     uart_controller->requestDisconnect(this);
 exit:
-    // Nothing works without SAM; stay attached so the log and IORegistry show why
+    // Nothing works without SAM. Stay attached so the log and IORegistry show why, and let
+    // go of the UART so that it is tried again if it is published anew (e.g. after a reload).
+    LOG("SAM is not usable");
+    flushGated();       // no packet or retransmission may be left for the UART we drop
+    OSSafeReleaseNULL(uart_controller);
     bringing_up = false;
     command_gate->commandWakeup(&publishing);   // beginStopGated() waits on it
 }

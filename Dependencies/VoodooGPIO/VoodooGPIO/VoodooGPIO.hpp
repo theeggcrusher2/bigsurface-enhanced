@@ -92,6 +92,7 @@ protected:
     IOWorkLoop *workLoop = nullptr;
     IOCommandGate* command_gate = nullptr;
     OSArray* registered_pin_list = nullptr;
+    IOLock* registration_lock = nullptr;    // clients register their pins from their own threads
     bool isInterruptBusy = false;
 
     IOWorkLoop* getWorkLoop() const override;

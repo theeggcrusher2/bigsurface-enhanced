@@ -603,7 +603,16 @@ bool VoodooGPIOIntel::init(OSDictionary* properties) {
 
     memset(&context, 0, sizeof(intel_pinctrl_context));
 
-    return true;
+    registration_lock = IOLockAlloc();
+    return registration_lock != nullptr;
+}
+
+void VoodooGPIOIntel::free() {
+    if (registration_lock) {
+        IOLockFree(registration_lock);
+        registration_lock = nullptr;
+    }
+    IOService::free();
 }
 
 bool VoodooGPIOIntel::start(IOService *provider) {
@@ -925,14 +934,20 @@ IOReturn VoodooGPIOIntel::registerInterrupt(int pin, OSObject *target, IOInterru
     IOLog("%s::Registering hardware pin 0x%02X for GPIO IRQ pin 0x%02X\n", getName(), hw_pin, pin);
 
     unsigned communityidx = hw_pin - community->pin_base;
+    IOReturn ret = kIOReturnSuccess;
 
-    if (community->pinInterruptActionOwners[communityidx])
+    // Two clients registering at once must not both miss the first-pin case below
+    IOLockLock(registration_lock);
+    if (community->pinInterruptActionOwners[communityidx]) {
+        IOLockUnlock(registration_lock);
         return kIOReturnNoResources;
+    }
 
     if (OSNumber* registered_pin = OSNumber::withNumber(hw_pin, 32)) {
         if (!registered_pin_list->setObject(registered_pin)) {
             IOLog("%s::Unable to register pin into list\n", getName());
             registered_pin->release();
+            IOLockUnlock(registration_lock);
             return kIOReturnNoResources;
         }
         registered_pin->release();
@@ -942,15 +957,16 @@ IOReturn VoodooGPIOIntel::registerInterrupt(int pin, OSObject *target, IOInterru
         community->pinInterruptRefcons[communityidx] = refcon;
     } else {
         IOLog("%s::Unable to allocate interrupt pin", getName());
+        IOLockUnlock(registration_lock);
         return kIOReturnNoResources;
     }
 
     IOLog("%s::Successfully registered hardware pin 0x%02X for GPIO IRQ pin 0x%02X\n", getName(), hw_pin, pin);
 
-    if (registered_pin_list->getCount() == 1) {
-        return getProvider()->registerInterrupt(0, this, OSMemberFunctionCast(IOInterruptAction, this, &VoodooGPIOIntel::InterruptOccurred));
-    }
-    return kIOReturnSuccess;
+    if (registered_pin_list->getCount() == 1)
+        ret = getProvider()->registerInterrupt(0, this, OSMemberFunctionCast(IOInterruptAction, this, &VoodooGPIOIntel::InterruptOccurred));
+    IOLockUnlock(registration_lock);
+    return ret;
 }
 
 /**
@@ -966,6 +982,8 @@ IOReturn VoodooGPIOIntel::unregisterInterrupt(int pin) {
 
     intel_gpio_irq_mask_unmask(hw_pin, true);
 
+    IOReturn ret = kIOReturnSuccess;
+    IOLockLock(registration_lock);
     unsigned communityidx = hw_pin - community->pin_base;
     community->pinInterruptActionOwners[communityidx] = NULL;
     community->pinInterruptAction[communityidx] = NULL;
@@ -979,10 +997,10 @@ IOReturn VoodooGPIOIntel::unregisterInterrupt(int pin) {
         }
     }
 
-    if (registered_pin_list->getCount() == 0) {
-        return getProvider()->unregisterInterrupt(0);
-    }
-    return kIOReturnSuccess;
+    if (registered_pin_list->getCount() == 0)
+        ret = getProvider()->unregisterInterrupt(0);
+    IOLockUnlock(registration_lock);
+    return ret;
 }
 
 /**

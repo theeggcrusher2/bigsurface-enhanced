@@ -224,6 +224,8 @@ protected:
 
     bool init(OSDictionary* properties) override;
 
+    void free() override;
+
     bool start(IOService *provider) override;
     void stop(IOService *provider) override;
 
