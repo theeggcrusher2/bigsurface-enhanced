@@ -12,8 +12,8 @@
 OSDefineMetaClassAndStructors(SurfaceButtonDriver, IOService)
 
 VoodooGPIO* SurfaceButtonDriver::getGPIOController() {
-    // Wait for GPIO controller, up to 10 seconds
-    VoodooGPIO* gpio_controller = VoodooGPIO::waitForController(10000000000ULL);
+    // Wait for GPIO controller, up to 1 second
+    VoodooGPIO* gpio_controller = VoodooGPIO::waitForController(1000000000);
     if (gpio_controller != NULL)
         DBG_LOG("Got GPIO Controller! %s", gpio_controller->getName());
 

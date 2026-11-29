@@ -123,48 +123,6 @@ The lid only wakes the system if its GPE is enabled as a wake source, which Linu
 The lid GPEs are `_L17` (Pro 4, Book 1/2), `_L4F` (Pro 5/6), `_L4D` (Pro 7, Book 3, Laptop 3), `_L4B` (Pro 8, Laptop 4 Intel,
 Laptop Studio) and `_L57` (Laptop 1/2). If lid wake does not work, point the `_PRW` of the lid device at that GPE in an SSDT.
 
-## Troubleshooting: BigSurface does not load
-BigSurface only loads when macOS offers it one of its devices: the SAM device `MSHW0084` (the serial hub) or the
-buttons `MSHW0040`. The Surface firmware does not define them in the DSDT but in a separate table with the OEM table id
-`SsdtSurf`, which is normal. If `kmutil showloaded --list-only | grep -i bigsurface` prints nothing, check in this order:
-
-1. **Lilu and VirtualSMC are loaded.** BigSurface links against both, VoodooGPIO and VoodooSerial do not:
-   ```
-   kmutil showloaded --list-only | grep -iE 'lilu|virtualsmc'
-   ```
-2. **OpenCore injected it.** With the DEBUG version of OpenCore and `Misc → Debug → Target` set to `67`, the log on the
-   EFI partition must contain `Prelink injection BigSurface.kext () - Success`. Anything else means a wrong path or kext
-   order in `Kernel → Add`.
-3. **macOS sees the Surface devices:**
-   ```
-   ioreg -lw0 | grep -o '"name" = <"MSHW[0-9]*">' | sort -u
-   ```
-   The list must contain `MSHW0084` and `MSHW0040`.
-4. **macOS has the `SsdtSurf` table.** This prints every ACPI table macOS got:
-   ```
-   ioreg -a -l -r -d 1 -c AppleACPIPlatformExpert | python3 -c '
-   import plistlib, sys
-   def find(o):
-       if isinstance(o, dict):
-           if "ACPI Tables" in o:
-               return o["ACPI Tables"]
-           o = list(o.values())
-       if isinstance(o, list):
-           for v in o:
-               t = find(v)
-               if t:
-                   return t
-   tables = find(plistlib.loads(sys.stdin.buffer.read())) or {}
-   for name, data in sorted(tables.items()):
-       print(name, data[16:24].decode("ascii", "replace"))
-   print(len(tables), "tables")'
-   ```
-   If no line ends in `SsdtSurf`, macOS never got the table. First look for an `ACPI → Delete` entry in `config.plist`
-   that drops it. Otherwise the firmware probably installs it too late for OpenCore: add
-   [`ACPI/SSDT-SURFACE-LAPTOP5-SAM.dsl`](ACPI/SSDT-SURFACE-LAPTOP5-SAM.dsl), compiled to `.aml` with MaciASL or `iasl`, to
-   `ACPI → Add`. It recreates the SAM device, the buttons and the platform hub, and switches each of them off when the
-   original exists. Its values are for the Surface Laptop 5; for other models copy them from your own `SsdtSurf`.
-
 ## Changes in 1.3.0
 - Tiger Lake, Alder Lake, Raptor Lake and Meteor Lake support for the UART, I2C and GPIO controllers
 - I2C controller code synced with upstream VoodooI2C (timings derived from the platform clock like Linux, FIFO depth read from
@@ -175,9 +133,6 @@ buttons `MSHW0040`. The Surface firmware does not define them in the DSDT but in
 - Battery: no more kernel panic when the driver stops, battery trip point, leak fixes; performance mode is validated, kept
   across sleep and also sets the fan profile where needed; fan speed and thermal sensors on Surface Laptop 5/6
 - Keyboard/touchpad reports are queued instead of overwriting each other when several arrive at once
-- The serial hub waits up to 120 s for its UART (it was 20 s; on the Surface Laptop 5 the UART can start 30 s into boot)
-  and up to 10 s for the GPIO controller; if the platform hub's name is not resolved, its `_HID` is evaluated directly
-- `ACPI/SSDT-SURFACE-LAPTOP5-SAM.dsl`: fallback for systems where macOS does not get the firmware's `SsdtSurf` table
 - The dependency submodules are now part of this repository (`Dependencies/`), only MacKernelSDK is still a submodule
 
 ## If you like my project, please consider to star this project, thanks!

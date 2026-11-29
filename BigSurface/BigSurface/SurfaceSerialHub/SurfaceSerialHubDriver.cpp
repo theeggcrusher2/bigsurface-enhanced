@@ -746,7 +746,7 @@ IOService* SurfaceSerialHubDriver::probe(IOService *provider, SInt32 *score) {
 
     if (has_gpio) {
         // The GPIO interrupt only wakes the system on SAM events, run without it if needed
-        gpio_controller = VoodooGPIO::waitForController(SSH_GPIO_WAIT_TIME);
+        gpio_controller = VoodooGPIO::waitForController(1000000000);
         if (!gpio_controller)
             LOG("Could not find GPIO controller, SAM wake-up interrupt disabled");
     }
@@ -1014,14 +1014,9 @@ VoodooUARTController* SurfaceSerialHubDriver::getUARTController() {
      * cannot be matched. Sometimes it takes really a long time for the UART to load.
      */
     VoodooUARTController *fallback = nullptr;
-    int settle = 0;
-    for (int i = 0; i < SSH_UART_WAIT_TIME; i++) {
+    for (int i=0; i < 10; i++) {
         OSDictionary *match = serviceMatching("VoodooUARTController");
-        if (!match)
-            break;
-        // Returns at once when a UART is registered, otherwise this is the 1s wait
         IOService *first = waitForMatchingService(match, 1000000000);
-        bool any = first != nullptr;
         OSSafeReleaseNULL(first);
         OSIterator *it = getMatchingServices(match);
         OSSafeReleaseNULL(match);
@@ -1046,12 +1041,9 @@ VoodooUARTController* SurfaceSerialHubDriver::getUARTController() {
             it->release();
         }
         // Another UART may still be loading, wait a bit before settling for the fallback
-        if (fallback && (!uart_resource_source[0] || ++settle >= SSH_UART_SETTLE_TIME))
+        if (fallback && (i >= 2 || !uart_resource_source[0]))
             break;
-        if (i && i % 10 == 0)
-            LOG("Still waiting for UART controller %s (%ds)", uart_resource_source[0] ? uart_resource_source : "", i);
-        if (any)
-            IOSleep(1000);
+        IOSleep(1000);
     }
     if (fallback)
         LOG("No UART controller matches %s, using %s", uart_resource_source[0] ? uart_resource_source : "(no ResourceSource)", fallback->getName());
@@ -1099,11 +1091,11 @@ IOReturn SurfaceSerialHubDriver::getDeviceResources() {
     return kIOReturnSuccess;
 }
 
-const SurfaceModelConfig *SurfaceSerialHubDriver::findPlatformHub() {
-    const size_t count = sizeof(surface_models) / sizeof(surface_models[0]);
+void SurfaceSerialHubDriver::detectFeatures() {
+    const char *model = nullptr;
+    features = SAM_BAT;     // previous behaviour for unknown models
 
-    // macOS names ACPI nubs after their _HID, also when _HID is a method
-    for (size_t i = 0; i < count; i++) {
+    for (size_t i = 0; i < sizeof(surface_models) / sizeof(surface_models[0]); i++) {
         OSDictionary *match = nameMatching(surface_models[i].hub_id);
         if (!match)
             continue;
@@ -1111,55 +1103,12 @@ const SurfaceModelConfig *SurfaceSerialHubDriver::findPlatformHub() {
         match->release();
         if (hub) {
             hub->release();
-            return &surface_models[i];
-        }
-    }
-
-    /*
-     * The hub's _HID is computed from firmware memory on newer models (\_SB.WSID on the
-     * Surface Laptop 5 returns ToString(SIDH)). Evaluate it ourselves in case it could not
-     * be resolved when the nub was named. The hub lives next to us in \_SB.
-     */
-    IORegistryEntry *parent = acpi_device->getParentEntry(gIOACPIPlane);
-    OSIterator *it = parent ? parent->getChildIterator(gIOACPIPlane) : nullptr;
-    if (!it)
-        return nullptr;
-    const SurfaceModelConfig *found = nullptr;
-    while (!found) {
-        OSObject *obj = it->getNextObject();
-        if (!obj)
+            model = surface_models[i].model;
+            features = surface_models[i].features;
+            known_model = true;
+            setProperty("SAM Platform Hub", surface_models[i].hub_id);
             break;
-        IOACPIPlatformDevice *dev = OSDynamicCast(IOACPIPlatformDevice, obj);
-        if (!dev || dev == acpi_device)
-            continue;
-        OSObject *result = nullptr;
-        if (dev->evaluateObject("_HID", &result) != kIOReturnSuccess) {
-            OSSafeReleaseNULL(result);
-            continue;
         }
-        OSString *hid = OSDynamicCast(OSString, result);
-        for (size_t i = 0; hid && i < count; i++) {
-            if (hid->isEqualTo(surface_models[i].hub_id)) {
-                found = &surface_models[i];
-                break;
-            }
-        }
-        OSSafeReleaseNULL(result);
-    }
-    it->release();
-    return found;
-}
-
-void SurfaceSerialHubDriver::detectFeatures() {
-    const char *model = nullptr;
-    features = SAM_BAT;     // previous behaviour for unknown models
-
-    const SurfaceModelConfig *hub = findPlatformHub();
-    if (hub) {
-        model = hub->model;
-        features = hub->features;
-        known_model = true;
-        setProperty("SAM Platform Hub", hub->hub_id);
     }
 
     // Allow forcing the feature set for models not listed above
