@@ -25,6 +25,7 @@
 
 /* Input clock of the LPSS UART block, see the IOKit personalities */
 #define UART_CLK_RATE_KEY       "UARTClkRate"
+#define UART_POLLING_KEY        "UARTPolling"
 #define UART_CLK_RATE_DEFAULT   120000000   /* Sunrise Point ~ Ice Lake */
 #define UART_DEFAULT_BAUDRATE   115200
 #define UART_DEFAULT_FIFO_SIZE  64
@@ -92,6 +93,7 @@
 #define UART_FCR_R_TRIG_QUARTER     (0x1<<6) /* FIFO 1/4 full*/
 #define UART_FCR_R_TRIG_HALF        (0x2<<6) /* FIFO 1/2 full*/
 #define UART_FCR_R_TRIG_TWO_LESS    (0x3<<6) /* FIFO 2 less than full*/
+#define UART_FCR_R_TRIG_MASK        (0x3<<6)
 #define UART_FCR_T_TRIG_EMPTY       (0x0<<4) /* FIFO empty*/
 #define UART_FCR_T_TRIG_TWO_CHAR    (0x1<<4) /* 2 char in FIFO*/
 #define UART_FCR_T_TRIG_QUARTER     (0x2<<4) /* FIFO 1/4 full*/

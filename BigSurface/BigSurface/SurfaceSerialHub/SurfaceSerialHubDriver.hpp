@@ -50,7 +50,7 @@ enum SurfaceSAMFeature : UInt32 {
 #define SSH_PACKET_TIMEOUT      3000                // ms a request may wait in the queue and for its ACK
 #define SSH_RESPONSE_TIMEOUT    1000                // ms after the ACK until a request without response fails
 #define SSH_REQUEST_TRIES       3                   // attempts for a request that timed out
-#define SSH_NUB_PUBLISH_DELAY   20000               // ms, overridable with "NubPublishDelay"
+#define SSH_NUB_PUBLISH_DELAY   0                   // ms after SAM is up, overridable with "NubPublishDelay"
 
 class EXPORT SurfaceSerialHubClient : public IOService {
     OSDeclareAbstractStructors(SurfaceSerialHubClient);
@@ -194,6 +194,9 @@ private:
     IOTimerEventSource*     publish_timer {nullptr};
     IOTimerEventSource*     retransmit_timer {nullptr};
     IOTimerEventSource*     restore_timer {nullptr};
+    IOTimerEventSource*     bringup_timer {nullptr};
+    IONotifier*             uart_notifier {nullptr};
+    IONotifier*             gpio_notifier {nullptr};
     IOInterruptEventSource* uart_interrupt {nullptr};
     IOInterruptEventSource* gpio_interrupt {nullptr};
     IOACPIPlatformDevice*   acpi_device {nullptr};
@@ -204,6 +207,9 @@ private:
 
     bool            awake {true};       // changed under rx_fifo_lock
     bool            publishing {false};
+    bool            bringing_up {false};
+    bool            sam_up {false};
+    bool            pm_ready {false};
     bool            stopping {false};
     UInt32          features {0};
     bool            known_model {false};
@@ -283,15 +289,25 @@ private:
 
     IOReturn notifySAM(UInt8 cid, const char *what);
 
-    void delayedPublishingNubs(IOTimerEventSource *sender);
+    void publishNubs(IOTimerEventSource *sender);
+
+    bool uartPublished(void *refCon, IOService *service, IONotifier *notifier);
+
+    bool gpioPublished(void *refCon, IOService *service, IONotifier *notifier);
+
+    IOReturn setUARTGated(VoodooUARTController *uart);
+
+    IOReturn setGPIOGated(VoodooGPIO *gpio);
+
+    void setupGPIOInterrupt();
+
+    void bringUp(IOTimerEventSource *sender);
 
     void gpioWakeUp(IOInterruptEventSource *sender, int count);
 
     IOReturn getDeviceResources();
 
     void detectFeatures();
-
-    VoodooUARTController* getUARTController();
 
     IOReturn flushGated();
 

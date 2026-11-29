@@ -96,8 +96,6 @@
 			<integer>600</integer>
 			<key>IOProviderClass</key>
 			<string>IOACPIPlatformDevice</string>
-			<key>NubPublishDelay</key>
-			<integer>20000</integer>
 		</dict>
 	</dict>
 	<key>NSHumanReadableCopyright</key>

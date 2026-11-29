@@ -738,26 +738,12 @@ IOService* SurfaceSerialHubDriver::probe(IOService *provider, SInt32 *score) {
         return nullptr;
     }
 
-    uart_controller = getUARTController();
-    if (!uart_controller) {
-        LOG("Could not find UART controller, exiting");
-        return nullptr;
-    }
-
-    if (has_gpio) {
-        // The GPIO interrupt only wakes the system on SAM events, run without it if needed
-        gpio_controller = VoodooGPIO::waitForController(1000000000);
-        if (!gpio_controller)
-            LOG("Could not find GPIO controller, SAM wake-up interrupt disabled");
-    }
-
     LOG("Surface Serial Hub found!");
     return this;
 }
 
 bool SurfaceSerialHubDriver::start(IOService *provider) {
-    UInt32 version;
-    OSNumber *delay;
+    OSDictionary *match;
     if (!super::start(provider))
         return false;
 
@@ -788,12 +774,20 @@ bool SurfaceSerialHubDriver::start(IOService *provider) {
     }
     work_loop->addEventSource(restore_timer);
 
-    publish_timer = IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &SurfaceSerialHubDriver::delayedPublishingNubs));
+    publish_timer = IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &SurfaceSerialHubDriver::publishNubs));
     if (!publish_timer) {
         LOG("Could not create timer for publishing nubs!");
         goto exit;
     }
     work_loop->addEventSource(publish_timer);
+
+    // Runs bringUp() on a thread call with the gate held, see uartPublished()
+    bringup_timer = IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &SurfaceSerialHubDriver::bringUp));
+    if (!bringup_timer) {
+        LOG("Could not create bring-up timer!");
+        goto exit;
+    }
+    work_loop->addEventSource(bringup_timer);
 
     uart_interrupt = IOInterruptEventSource::interruptEventSource(this, OSMemberFunctionCast(IOInterruptEventAction, this, &SurfaceSerialHubDriver::processReceivedBuffer));
     if (!uart_interrupt) {
@@ -803,15 +797,110 @@ bool SurfaceSerialHubDriver::start(IOService *provider) {
     work_loop->addEventSource(uart_interrupt);
     uart_interrupt->enable();
 
-    if (gpio_controller) {
-        gpio_interrupt = IOInterruptEventSource::interruptEventSource(this, OSMemberFunctionCast(IOInterruptEventAction, this, &SurfaceSerialHubDriver::gpioWakeUp), this, 0);
-        if (!gpio_interrupt) {
-            LOG("Could not create gpio interrupt!");
-            goto exit;
+    // Before the notifications: bring-up may start right away for a UART that is running
+    registerService();
+
+    /*
+     * The UART and GPIO controllers may start after us. Instead of polling for them, SAM is
+     * brought up when the UART named by ACPI is published, and the GPIO wake interrupt is
+     * added when its controller is. The handlers also run now for controllers that are up.
+     */
+    if (has_gpio) {
+        match = serviceMatching("VoodooGPIO");
+        if (match) {
+            gpio_notifier = addMatchingNotification(gIOFirstPublishNotification, match,
+                OSMemberFunctionCast(IOServiceMatchingNotificationHandler, this, &SurfaceSerialHubDriver::gpioPublished), this);
+            match->release();
         }
-        work_loop->addEventSource(gpio_interrupt);
-        gpio_interrupt->enable();
+        if (!gpio_notifier)
+            LOG("Could not watch for the GPIO controller, SAM wake-up interrupt disabled");
     }
+
+    match = serviceMatching("VoodooUARTController");
+    if (match) {
+        uart_notifier = addMatchingNotification(gIOFirstPublishNotification, match,
+            OSMemberFunctionCast(IOServiceMatchingNotificationHandler, this, &SurfaceSerialHubDriver::uartPublished), this);
+        match->release();
+    }
+    if (!uart_notifier) {
+        LOG("Could not watch for the UART controller!");
+        goto exit;
+    }
+    return true;
+
+exit:
+    releaseResources();
+    return false;
+}
+
+bool SurfaceSerialHubDriver::uartPublished(void *refCon, IOService *service, IONotifier *notifier) {
+    // Runs on the thread that published the UART: only pick it, bringUp() does the work
+    VoodooUARTController *uart = service ? static_cast<VoodooUARTController *>(service->metaCast("VoodooUARTController")) : nullptr;
+    if (!uart)
+        return true;
+
+    /*
+     * Newer platforms expose several LPSS UARTs: take the one named by the ResourceSource of
+     * our UartSerialBusV2 descriptor. A UART without an ACPI path cannot be told apart, so
+     * it is accepted, as is any UART when the descriptor names none.
+     */
+    if (uart_resource_source[0] && !uart->matchesACPIPath(uart_resource_source)) {
+        IOService *pci = uart->getProvider();
+        OSString *path = pci ? OSDynamicCast(OSString, pci->getProperty("acpi-path")) : nullptr;
+        if (path) {
+            LOG("UART %s (%s) is not %s, ignoring it", uart->getName(), path->getCStringNoCopy(), uart_resource_source);
+            return true;
+        }
+    }
+    command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::setUARTGated), uart);
+    return true;
+}
+
+IOReturn SurfaceSerialHubDriver::setUARTGated(VoodooUARTController *uart) {
+    if (uart_controller || stopping)
+        return kIOReturnSuccess;
+    uart->retain();
+    uart_controller = uart;
+    DBG_LOG("Got UART controller %s for %s", uart->getName(), uart_resource_source);
+    bringup_timer->setTimeoutUS(1);
+    return kIOReturnSuccess;
+}
+
+bool SurfaceSerialHubDriver::gpioPublished(void *refCon, IOService *service, IONotifier *notifier) {
+    VoodooGPIO *gpio = service ? static_cast<VoodooGPIO *>(service->metaCast("VoodooGPIO")) : nullptr;
+    if (gpio)
+        command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::setGPIOGated), gpio);
+    return true;
+}
+
+IOReturn SurfaceSerialHubDriver::setGPIOGated(VoodooGPIO *gpio) {
+    if (gpio_controller || stopping)
+        return kIOReturnSuccess;
+    gpio->retain();
+    gpio_controller = gpio;
+    DBG_LOG("Got GPIO controller %s", gpio->getName());
+    setupGPIOInterrupt();
+    return kIOReturnSuccess;
+}
+
+void SurfaceSerialHubDriver::setupGPIOInterrupt() {
+    // The interrupt only wakes the system on SAM events, SAM works without it
+    gpio_interrupt = IOInterruptEventSource::interruptEventSource(this, OSMemberFunctionCast(IOInterruptEventAction, this, &SurfaceSerialHubDriver::gpioWakeUp), this, 0);
+    if (!gpio_interrupt || work_loop->addEventSource(gpio_interrupt) != kIOReturnSuccess) {
+        LOG("Could not create gpio interrupt, SAM wake-up interrupt disabled");
+        OSSafeReleaseNULL(gpio_interrupt);
+        return;
+    }
+    gpio_interrupt->enable();
+}
+
+void SurfaceSerialHubDriver::bringUp(IOTimerEventSource *sender) {
+    // Thread call with the gate held; requests below drop it while they wait for SAM
+    UInt32 version;
+    OSNumber *delay;
+    if (stopping || sam_up || bringing_up || !uart_controller)
+        return;
+    bringing_up = true;
 
     if (uart_controller->requestConnect(this, OSMemberFunctionCast(VoodooUARTController::MessageHandler, this, &SurfaceSerialHubDriver::bufferReceived), baudrate, data_bits, stop_bits, parity, flow_control) != kIOReturnSuccess) {
         LOG("Failed to connect to UART controller!");
@@ -830,52 +919,72 @@ bool SurfaceSerialHubDriver::start(IOService *provider) {
 
     detectFeatures();
 
+    if (stopping)
+        goto exit_connected;
+
     PMinit();
     uart_controller->joinPMtree(this);
     registerPowerDriver(this, myIOPMPowerStates, kIOPMNumberPowerStates);
+    pm_ready = true;
+    sam_up = true;
+    bringing_up = false;
+    command_gate->commandWakeup(&publishing);   // beginStopGated() waits on it
 
+    // Like Linux, the client devices are published as soon as SAM answers
     delay = OSDynamicCast(OSNumber, getProperty("NubPublishDelay"));
-    publish_timer->setTimeoutMS(delay ? delay->unsigned32BitValue() : SSH_NUB_PUBLISH_DELAY);
-
-    registerService();
-    return true;
+    if (delay && delay->unsigned32BitValue())
+        publish_timer->setTimeoutMS(delay->unsigned32BitValue());
+    else
+        publishNubs(nullptr);
+    return;
 
 exit_connected:
     uart_controller->requestDisconnect(this);
 exit:
-    releaseResources();
-    return false;
+    // Nothing works without SAM; stay attached so the log and IORegistry show why
+    bringing_up = false;
+    command_gate->commandWakeup(&publishing);   // beginStopGated() waits on it
 }
 
 IOReturn SurfaceSerialHubDriver::beginStopGated() {
-    // The nubs are started by hand from the publish timer, so IOKit does not serialise
-    // that with our termination: let a running publication finish first.
+    // The nubs are started by hand, so IOKit does not serialise that with our termination:
+    // let a running bring-up or publication finish first.
     stopping = true;
-    while (publishing)
+    while (publishing || bringing_up)
         command_gate->commandSleep(&publishing, THREAD_UNINT);
     return kIOReturnSuccess;
 }
 
 void SurfaceSerialHubDriver::stop(IOService *provider) {
+    // remove() waits for a handler that is running right now
+    if (uart_notifier) {
+        uart_notifier->remove();
+        uart_notifier = nullptr;
+    }
+    if (gpio_notifier) {
+        gpio_notifier->remove();
+        gpio_notifier = nullptr;
+    }
     command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::beginStopGated));
+    bringup_timer->cancelTimeout();
     publish_timer->cancelTimeout();
     restore_timer->cancelTimeout();
-    if (awake) {
+    if (sam_up && awake) {
         notifySAM(SSH_CID_SAM_DISPLAY_OFF, "display-off");
         notifySAM(SSH_CID_SAM_D0_EXIT, "D0-exit");
     }
     // From here on requests fail at once instead of timing out and retrying
     setAwake(false);
-    uart_controller->requestDisconnect(this);
+    if (uart_controller)
+        uart_controller->requestDisconnect(this);
 
-    PMstop();
+    if (pm_ready)
+        PMstop();
     releaseResources();
     super::stop(provider);
 }
 
 void SurfaceSerialHubDriver::free() {
-    // Retained in probe(), still held if we lost the match to another driver
-    OSSafeReleaseNULL(uart_controller);
     if (rx_fifo_lock) {
         IOSimpleLockFree(rx_fifo_lock);
         rx_fifo_lock = nullptr;
@@ -951,6 +1060,14 @@ IOReturn SurfaceSerialHubDriver::setPowerState(unsigned long whichState, IOServi
 }
 
 void SurfaceSerialHubDriver::releaseResources() {
+    if (uart_notifier) {
+        uart_notifier->remove();
+        uart_notifier = nullptr;
+    }
+    if (gpio_notifier) {
+        gpio_notifier->remove();
+        gpio_notifier = nullptr;
+    }
     // Terminating also stops the drivers attached to the nubs and detaches them from us
     if (battery_nub) {
         battery_nub->terminate(kIOServiceSynchronous);
@@ -985,6 +1102,12 @@ void SurfaceSerialHubDriver::releaseResources() {
         work_loop->removeEventSource(publish_timer);
         OSSafeReleaseNULL(publish_timer);
     }
+    if (bringup_timer) {
+        bringup_timer->cancelTimeout();
+        bringup_timer->disable();
+        work_loop->removeEventSource(bringup_timer);
+        OSSafeReleaseNULL(bringup_timer);
+    }
     if (restore_timer) {
         restore_timer->cancelTimeout();
         restore_timer->disable();
@@ -1003,52 +1126,10 @@ void SurfaceSerialHubDriver::releaseResources() {
     }
     OSSafeReleaseNULL(work_loop);
     OSSafeReleaseNULL(uart_controller);
+    OSSafeReleaseNULL(gpio_controller);
 }
 
 #pragma mark - Resources
-
-VoodooUARTController* SurfaceSerialHubDriver::getUARTController() {
-    /*
-     * Newer platforms expose several LPSS UARTs. Pick the one named by the ResourceSource
-     * of our UartSerialBusV2 descriptor, falling back to the first one if the ACPI path
-     * cannot be matched. Sometimes it takes really a long time for the UART to load.
-     */
-    VoodooUARTController *fallback = nullptr;
-    for (int i=0; i < 10; i++) {
-        OSDictionary *match = serviceMatching("VoodooUARTController");
-        IOService *first = waitForMatchingService(match, 1000000000);
-        OSSafeReleaseNULL(first);
-        OSIterator *it = getMatchingServices(match);
-        OSSafeReleaseNULL(match);
-        if (it) {
-            while (OSObject *obj = it->getNextObject()) {
-                IOService *svc = OSDynamicCast(IOService, obj);
-                VoodooUARTController *uart = svc ? static_cast<VoodooUARTController *>(svc->metaCast("VoodooUARTController")) : nullptr;
-                if (!uart)
-                    continue;
-                if (uart->matchesACPIPath(uart_resource_source)) {
-                    uart->retain();
-                    OSSafeReleaseNULL(fallback);
-                    it->release();
-                    DBG_LOG("Got UART Controller for %s! %s", uart_resource_source, uart->getName());
-                    return uart;
-                }
-                if (!fallback) {
-                    fallback = uart;
-                    fallback->retain();
-                }
-            }
-            it->release();
-        }
-        // Another UART may still be loading, wait a bit before settling for the fallback
-        if (fallback && (i >= 2 || !uart_resource_source[0]))
-            break;
-        IOSleep(1000);
-    }
-    if (fallback)
-        LOG("No UART controller matches %s, using %s", uart_resource_source[0] ? uart_resource_source : "(no ResourceSource)", fallback->getName());
-    return fallback;
-}
 
 IOReturn SurfaceSerialHubDriver::getDeviceResources() {
     VoodooACPIResourcesParser parser;
@@ -1121,7 +1202,7 @@ void SurfaceSerialHubDriver::detectFeatures() {
     setProperty("SAM Features", features, 32);
 }
 
-void SurfaceSerialHubDriver::delayedPublishingNubs(IOTimerEventSource *sender) {
+void SurfaceSerialHubDriver::publishNubs(IOTimerEventSource *sender) {
     // Runs with the gate held; the nubs' start() drops it while waiting for SAM
     if (stopping)
         return;

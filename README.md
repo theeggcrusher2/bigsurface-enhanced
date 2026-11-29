@@ -13,6 +13,15 @@ You will need to first **DELETE** all the original **VoodooI2C** kexts including
 BigSurface bundles its own copies of VoodooGPIO (`org.coolstar.VoodooGPIO`) and VoodooSerial
 (I2C + UART). Do not load another VoodooGPIO next to it.
 
+### Surface Laptop 5: add the ACPI table
+The firmware defines the Surface devices (`MSHW0084` for SAM, `MSHW0350` for the platform hub, `MSHW0040` for the
+buttons) in an SSDT with the OEM table id `SsdtSurf`, which is not present when macOS boots through OpenCore. Without it
+BigSurface has nothing to attach to and does not load. Add [`ACPI/SSDT-SURFACE-LAPTOP5.aml`](ACPI/SSDT-SURFACE-LAPTOP5.aml)
+under `ACPI → Add`. It re-creates these devices for macOS only and keeps each one off when the firmware's device exists.
+It replaces `SSDT-SAM.aml` from BigSurfacePlus (use one of the two). Other models need their own values: copy the `_CRS`
+of `MSHW0084`, the `_HID` of the platform hub and the `_CRS` of `MSHW0040` from their `SsdtSurf` (dump it from Linux with
+`acpidump`), see the source [`ACPI/SSDT-SURFACE-LAPTOP5.dsl`](ACPI/SSDT-SURFACE-LAPTOP5.dsl).
+
 ## Which Surface series are supported ?
 The Surface Aggregator Module (SAM) is reached through an Intel LPSS UART. Check the UART device id in Windows
 (Device Manager → *Intel(R) Serial IO UART Host Controller* → Hardware Ids):
@@ -91,8 +100,11 @@ These properties can be changed in the IOKit personalities of `BigSurface.kext/C
 | Personality | Property | Default | Meaning |
 |---|---|---|---|
 | Surface Battery | `PerformanceMode` | 1 | Platform profile, see above |
-| Surface Serial Hub | `NubPublishDelay` | 20000 | Delay in ms before the battery and HID devices are published after SAM is up |
+| Surface Serial Hub | `NubPublishDelay` | 0 | Optional delay in ms before the battery and HID devices are published after SAM is up |
 | Surface Serial Hub | `SAMFeatures` | (detected) | Override the optional SAM functions of unknown models, a sum of: `0x01` battery, `0x02` performance mode, `0x04` fan profile, `0x08` fan speed, `0x10` thermal sensors, `0x20` legacy keyboard (Laptop 1/2). A Laptop 5 is `0x1F` |
+
+In `VoodooSerial.kext/Contents/Info.plist`, `UARTPolling` (boolean) on the UART personality makes the UART polled instead of
+interrupt driven, see VoodooSerial's README.
 
 The model is detected from the ACPI id of the SSAM platform hub (e.g. `MSHW0250` for the Surface Laptop 4) and shown as
 `Surface Model` on `SurfaceSerialHubDriver` in IORegistryExplorer.
@@ -132,7 +144,15 @@ Laptop Studio) and `_L57` (Laptop 1/2). If lid wake does not work, point the `_P
   use-after-free, a buffer overflow and several races between requests and responses
 - Battery: no more kernel panic when the driver stops, battery trip point, leak fixes; performance mode is validated, kept
   across sleep and also sets the fan profile where needed; fan speed and thermal sensors on Surface Laptop 5/6
-- Keyboard/touchpad reports are queued instead of overwriting each other when several arrive at once
+- Keyboard/touchpad reports are queued instead of overwriting each other when several arrive at once, and keep the time
+  they arrived at, so a burst does not make the pointer or scroll speed jump
+- The UART is interrupt driven. Where the interrupt does not work it falls back to polling every 1 ms instead of 5 ms;
+  the slow poll dropped SAM frames during multi-finger touchpad gestures
+- No timed waits at start-up: the serial hub starts SAM when the UART it needs is published and adds the wake interrupt
+  when the GPIO controller is, instead of polling for them, and publishes the battery and keyboard/touchpad devices as
+  soon as SAM answers (it waited 20 s)
+- Touchpads that do not report their maximum contact count get 5 contacts instead of none
+- `ACPI/SSDT-SURFACE-LAPTOP5`: the Surface devices the Laptop 5 firmware hides from macOS
 - The dependency submodules are now part of this repository (`Dependencies/`), only MacKernelSDK is still a submodule
 
 ## If you like my project, please consider to star this project, thanks!

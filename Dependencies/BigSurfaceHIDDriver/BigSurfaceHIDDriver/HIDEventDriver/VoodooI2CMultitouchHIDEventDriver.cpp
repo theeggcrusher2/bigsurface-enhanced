@@ -561,8 +561,15 @@ IOReturn VoodooI2CMultitouchHIDEventDriver::parseElements() {
         return kIOReturnError;
 
     digitiser.wrappers = OSArray::withCapacity(1);
-    if (digitiser.contact_count_maximum) {
+    if (digitiser.contact_count_maximum && digitiser.fingers->getCount()) {
         UInt8 contact_count_maximum = getElementValue(digitiser.contact_count_maximum);
+
+        // Some devices never answer the feature report that holds this value (Surface Pro 9
+        // type cover). Assume the 5 contacts of a Windows precision touchpad instead of none.
+        if (contact_count_maximum == 0) {
+            contact_count_maximum = digitiser.fingers->getCount() > 5 ? digitiser.fingers->getCount() : 5;
+            IOLog("%s::%s Contact Count Maximum could not be read, assuming %d\n", getName(), name, contact_count_maximum);
+        }
 
         // Check if maximum contact count divides by digitiser finger count
         if (contact_count_maximum % digitiser.fingers->getCount() != 0) {

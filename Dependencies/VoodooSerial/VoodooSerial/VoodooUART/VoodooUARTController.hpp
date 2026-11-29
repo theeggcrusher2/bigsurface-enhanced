@@ -20,6 +20,7 @@
 #include <IOKit/IOCommandGate.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOInterruptEventSource.h>
+#include <IOKit/IOFilterInterruptEventSource.h>
 #include <IOKit/pci/IOPCIDevice.h>
 
 #include "../ACPIParser/VoodooACPIResourcesParser.hpp"
@@ -62,6 +63,10 @@ struct VoodooUARTBus {
  * Ice Lake, 100 MHz from Tiger Lake on) and is given by the "UARTClkRate" property
  * of the IOKit personality. The fractional clock divider is programmed so that
  * the requested baud rate is reached with a divisor latch of 1.
+ *
+ * The UART is driven by its PCI interrupt. If the controller has no usable interrupt,
+ * or the first transfer shows that it never fires, the driver falls back to polling.
+ * Setting "UARTPolling" in the IOKit personality forces polling.
  */
 class EXPORT VoodooUARTController : public IOService {
   OSDeclareDefaultStructors(VoodooUARTController);
@@ -113,8 +118,11 @@ class EXPORT VoodooUARTController : public IOService {
     IOCommandGate*          command_gate {nullptr};
     IOCommandGate::Action   transmit_action {nullptr};
     IOTimerEventSource*     interrupt_simulator {nullptr};
+    IOFilterInterruptEventSource* interrupt_source {nullptr};
     AbsoluteTime            last_activate_time {0};
     bool ready {false};
+    bool polling {false};
+    volatile bool interrupt_seen {false};
 
     UInt16 fifo_size {0};
     UInt32 clock_rate {0};
@@ -124,6 +132,8 @@ class EXPORT VoodooUARTController : public IOService {
 
     VoodooUARTBus bus;
     bool write_complete {false};
+    UInt32 tx_started {0};      // id of the last transfer handed to the hardware
+    UInt32 tx_done {0};         // id of the last transfer that finished or was aborted
 
     inline UInt32 readRegister(int offset);
 
@@ -151,6 +161,14 @@ class EXPORT VoodooUARTController : public IOService {
     void transmitAndReceiveData();
 
     void simulateInterrupt(IOTimerEventSource* timer);
+
+    bool filterInterrupt(IOFilterInterruptEventSource* sender);
+
+    void interruptOccurred(IOInterruptEventSource* sender, int count);
+
+    void startPolling();
+
+    void finishTransfer();
 
     void toggleInterruptType(UInt32 type, bool enable);
 };

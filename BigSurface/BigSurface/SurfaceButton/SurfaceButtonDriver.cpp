@@ -125,14 +125,13 @@ IOService *SurfaceButtonDriver::probe(IOService *provider, SInt32 *score){
         return nullptr;
     }
     
+    // Published only once it has fully started, no extra delay needed
     gpio_controller = getGPIOController();
     if (!gpio_controller) {
         LOG("Could not find GPIO controller, exiting");
         return nullptr;
     }
-    // Give the GPIO controller some time to load
-    IOSleep(100);
-    
+
     LOG("Surface ACPI button device found!");
     
     return this;

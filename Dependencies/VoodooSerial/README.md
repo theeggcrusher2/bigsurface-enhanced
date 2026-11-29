@@ -59,7 +59,12 @@ the requested baud rate, like Linux 8250_dw does. For example:
 `VoodooUARTController::matchesACPIPath()` lets a client pick the UART named by the `ResourceSource` of its
 `UartSerialBusV2` descriptor when several UARTs are present.
 
-Interrupt mode is not realised due to the failure of interrupt registration, the controller is polled.
+The UART is driven by its PCI interrupt, the same one VoodooI2C uses for the LPSS I2C controllers. If the controller
+has no usable interrupt, or the first transfer shows that the interrupt never arrives, it falls back to polling every 1 ms
+while active (logged as `No interrupt from the UART, falling back to polling`), with the RX FIFO allowed to fill up to 2
+bytes below full before flow control stops the sender. At 4 Mbaud the FIFO fills in well under a millisecond, so the old
+5 ms poll dropped SAM frames during touchpad bursts. Set `UARTPolling` to true in the UART personality to force polling.
+IORegistry shows the mode as `Interrupt Mode` on `VoodooUARTController`.
 
 ## License
 

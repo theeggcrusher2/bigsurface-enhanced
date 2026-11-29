@@ -27,6 +27,7 @@ struct SurfaceHIDReportQueue {
     UInt8   count {0};
     bool    overflow {false};
     UInt16  length[SURFACE_HID_REPORT_QUEUE_LEN];
+    UInt64  time[SURFACE_HID_REPORT_QUEUE_LEN];     // arrival, reports can be delivered in a burst
     UInt8   data[SURFACE_HID_REPORT_QUEUE_LEN][SURFACE_HID_MAX_REPORT_LEN];
 };
 

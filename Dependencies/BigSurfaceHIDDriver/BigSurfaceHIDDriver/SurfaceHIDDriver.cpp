@@ -40,6 +40,8 @@ bool SurfaceHIDDriver::enqueueReport(SurfaceHIDReportQueue *queue, UInt8 *buffer
         LOG("HID report too long (%d bytes), dropped", len);
         return false;
     }
+    UInt64 now;
+    clock_get_uptime(&now);
     IOSimpleLockLock(queue->lock);
     if (queue->count == SURFACE_HID_REPORT_QUEUE_LEN) {
         // Should not happen, drop the oldest report so the latest state wins
@@ -50,6 +52,7 @@ bool SurfaceHIDDriver::enqueueReport(SurfaceHIDReportQueue *queue, UInt8 *buffer
     UInt8 slot = (queue->head + queue->count) % SURFACE_HID_REPORT_QUEUE_LEN;
     memcpy(queue->data[slot], buffer, len);
     queue->length[slot] = len;
+    queue->time[slot] = now;
     queue->count++;
     IOSimpleLockUnlock(queue->lock);
     return true;
@@ -67,6 +70,7 @@ void SurfaceHIDDriver::deliverReports(SurfaceHIDReportQueue *queue, IOBufferMemo
         }
         UInt8 slot = queue->head;
         UInt16 len = queue->length[slot];
+        UInt64 time = queue->time[slot];
         report->setLength(len);
         report->writeBytes(0, queue->data[slot], len);
         queue->head = (queue->head + 1) % SURFACE_HID_REPORT_QUEUE_LEN;
@@ -77,7 +81,8 @@ void SurfaceHIDDriver::deliverReports(SurfaceHIDReportQueue *queue, IOBufferMemo
 
         if (overflow)
             LOG("HID report queue overflow, reports lost!");
-        if (device->handleReport(report) != kIOReturnSuccess)
+        // Keep the arrival time: VoodooInput derives the scroll and pointer speed from it
+        if (device->handleReportWithTime(time, report) != kIOReturnSuccess)
             LOG("Handle %s report error!", device->device_name);
     }
 }

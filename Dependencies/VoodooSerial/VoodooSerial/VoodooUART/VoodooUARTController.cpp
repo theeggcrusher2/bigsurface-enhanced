@@ -11,9 +11,15 @@
 
 #define CONFIGURED(a) a?"YES":"NO"
 
+/*
+ * Poll intervals in ms, only used without a working interrupt. At 4 Mbaud the RX FIFO
+ * fills in well under 1 ms, so a slower poll makes SAM drop frames during touchpad bursts.
+ */
 #define UART_LONG_IDLE_TIMEOUT  50
 #define UART_IDLE_TIMEOUT       10
-#define UART_ACTIVE_TIMEOUT     5
+#define UART_ACTIVE_TIMEOUT     1
+
+#define UART_SERVICE_ROUNDS     8   // FIFO drains per interrupt before letting others run
 
 #define UART_TX_TIMEOUT_NS      50000000    // 50ms
 
@@ -250,6 +256,7 @@ IOService* VoodooUARTController::probe(IOService* provider, SInt32* score) {
 
 bool VoodooUARTController::start(IOService* provider) {
     UInt32 reg;
+    OSBoolean *force_polling;
     if (!super::start(provider))
         return false;
 
@@ -297,6 +304,24 @@ bool VoodooUARTController::start(IOService* provider) {
         goto exit;
     }
     work_loop->addEventSource(interrupt_simulator);
+    interrupt_simulator->disable();
+
+    force_polling = OSDynamicCast(OSBoolean, getProperty(UART_POLLING_KEY));
+    polling = force_polling && force_polling->isTrue();
+    if (!polling) {
+        // Same interrupt as VoodooI2C uses for the LPSS I2C controllers; the line may be shared
+        interrupt_source = IOFilterInterruptEventSource::filterInterruptEventSource(this,
+            OSMemberFunctionCast(IOInterruptEventSource::Action, this, &VoodooUARTController::interruptOccurred),
+            OSMemberFunctionCast(IOFilterInterruptEventSource::Filter, this, &VoodooUARTController::filterInterrupt),
+            device.pci_device, 0);
+        if (!interrupt_source || work_loop->addEventSource(interrupt_source) != kIOReturnSuccess) {
+            LOG("No usable PCI interrupt, polling the UART");
+            OSSafeReleaseNULL(interrupt_source);
+            polling = true;
+        } else
+            interrupt_source->disable();
+    }
+    setProperty("Interrupt Mode", polling ? "Polling" : "PCI interrupt");
 
     PMinit();
     device.pci_device->joinPMtree(this);
@@ -343,6 +368,11 @@ inline void VoodooUARTController::writeRegister(UInt32 value, int offset) {
 }
 
 void VoodooUARTController::releaseResources() {
+    if (interrupt_source) {
+        interrupt_source->disable();
+        work_loop->removeEventSource(interrupt_source);
+        OSSafeReleaseNULL(interrupt_source);
+    }
     if (interrupt_simulator) {
         interrupt_simulator->cancelTimeout();
         interrupt_simulator->disable();
@@ -517,8 +547,12 @@ IOReturn VoodooUARTController::prepareCommunication() {
     writeRegister(divisor & 0xFF, DW_UART_DLL);
     writeRegister(lcr, DW_UART_LCR);
 
-    // enable FIFO and set threshold trigger, auto flow control deasserts RTS at the RX trigger level
-    fcr = UART_FCR_ENABLE_FIFO | UART_FCR_T_TRIG_HALF | UART_FCR_R_TRIG_HALF;
+    /*
+     * Enable the FIFO and set the trigger levels. Auto flow control deasserts RTS at the RX
+     * trigger level: with an interrupt half full leaves time to respond, when polling let
+     * the FIFO fill up to 2 below full so that each poll takes as much as possible.
+     */
+    fcr = UART_FCR_ENABLE_FIFO | UART_FCR_T_TRIG_HALF | (polling ? UART_FCR_R_TRIG_TWO_LESS : UART_FCR_R_TRIG_HALF);
     writeRegister(fcr, DW_UART_FCR);
 
     if (bus.flow_control) {
@@ -549,10 +583,28 @@ IOReturn VoodooUARTController::prepareCommunication() {
 
     device.state = UART_ACTIVE;
     clock_get_uptime(&last_activate_time);
-    interrupt_simulator->enable();
-    interrupt_simulator->setTimeoutMS(UART_ACTIVE_TIMEOUT);
+    if (polling) {
+        interrupt_simulator->enable();
+        interrupt_simulator->setTimeoutMS(UART_ACTIVE_TIMEOUT);
+    } else
+        interrupt_source->enable();
 
     return kIOReturnSuccess;
+}
+
+void VoodooUARTController::startPolling() {
+    LOG("No interrupt from the UART, falling back to polling");
+    if (interrupt_source)
+        interrupt_source->disable();
+    polling = true;
+    setProperty("Interrupt Mode", "Polling (no interrupt)");
+    fcr = (fcr & ~UART_FCR_R_TRIG_MASK) | UART_FCR_R_TRIG_TWO_LESS;
+    writeRegister(fcr, DW_UART_FCR);
+    writeRegister(ier, DW_UART_IER);
+    device.state = UART_ACTIVE;
+    clock_get_uptime(&last_activate_time);
+    interrupt_simulator->enable();
+    interrupt_simulator->setTimeoutMS(UART_ACTIVE_TIMEOUT);
 }
 
 IOReturn VoodooUARTController::stopCommunication() {
@@ -563,14 +615,15 @@ IOReturn VoodooUARTController::stopCommunication() {
     interrupt_simulator->disable();
 
     // Abort a transmission that is still in flight, its buffer belongs to the caller
-    if (bus.tx_buffer_len) {
-        bus.tx_buffer = nullptr;
-        bus.tx_buffer_len = 0;
-        command_gate->commandWakeup(&write_complete);
-    }
+    if (bus.tx_buffer_len)
+        finishTransfer();
+
+    // Silence the UART first: a shared, level triggered line must not stay asserted
+    writeRegister(0, DW_UART_IER);
+    if (interrupt_source)
+        interrupt_source->disable();     // also waits for a filter running on another CPU
 
     //Clear the interrupt registers.
-    writeRegister(0, DW_UART_IER);
     readRegister(DW_UART_LSR);
     readRegister(DW_UART_RX);
     readRegister(DW_UART_IIR);
@@ -614,48 +667,66 @@ IOReturn VoodooUARTController::waitUntilNotBusy() {
 }
 
 IOReturn VoodooUARTController::transmitData(UInt8 *buffer, UInt16 length) {
-    IOReturn ret = kIOReturnSuccess;
     if (!buffer || !length)
         return kIOReturnBadArgument;
-    if (!command_gate)
+    if (!command_gate || !ready)
         return kIOReturnNotReady;
-    for (int tries=0; tries < 5; tries++) {
-        if (!ready)
-            return kIOReturnNotReady;
+    return command_gate->runAction(transmit_action, buffer, &length);
+}
 
-        ret = command_gate->runAction(transmit_action, buffer, &length);
-        if (ret == kIOReturnBusy) {
-            DBG_LOG("Busy");
-            IOSleep((random() & 0x03) + UART_ACTIVE_TIMEOUT);
-        } else
-            break;
-    }
-    return ret;
+void VoodooUARTController::finishTransfer() {
+    // The transfer that is in flight is done (or given up), its buffer belongs to the caller again
+    bus.tx_buffer = nullptr;
+    bus.tx_buffer_len = 0;
+    tx_done = tx_started;
+    toggleInterruptType(UART_IER_ENABLE_TX_EMPTY_INT | UART_IER_ENABLE_THRE_INT_MODE, false);
+    command_gate->commandWakeup(&write_complete);
 }
 
 IOReturn VoodooUARTController::transmitDataGated(UInt8* buffer, UInt16* length) {
     AbsoluteTime abstime, deadline;
-    IOReturn sleep;
-
-    if (!ready)
-        return kIOReturnNotReady;
-    if (bus.tx_buffer_len)
-        return kIOReturnBusy;
+    IOReturn sleep = THREAD_AWAKENED;
 
     nanoseconds_to_absolutetime(UART_TX_TIMEOUT_NS + (UInt64)(*length / fifo_size + 1) * 2 * UART_ACTIVE_TIMEOUT * 1000000ULL, &abstime);
     clock_absolutetime_interval_to_deadline(abstime, &deadline);
 
+    // One transfer at a time: wait for the one in flight instead of failing
+    while (ready && bus.tx_buffer_len) {
+        if (command_gate->commandSleep(&write_complete, deadline, THREAD_INTERRUPTIBLE) != THREAD_AWAKENED)
+            return kIOReturnBusy;
+    }
+    if (!ready)
+        return kIOReturnNotReady;
+
+    UInt32 id = ++tx_started;
     bus.tx_buffer = buffer;
     bus.tx_buffer_len = *length;
     toggleInterruptType(UART_IER_ENABLE_TX_EMPTY_INT | UART_IER_ENABLE_THRE_INT_MODE, true);
-    interrupt_simulator->setTimeoutUS(1);
-    sleep = command_gate->commandSleep(&write_complete, deadline, THREAD_INTERRUPTIBLE);
+    /*
+     * Fill the FIFO right away, the THRE interrupt (or the next poll) sends the rest. Until
+     * the first interrupt was seen, leave the start to the interrupt: enabling THRE with an
+     * empty FIFO raises it at once, which proves that the interrupt reaches us.
+     */
+    if (polling || interrupt_seen)
+        transmitAndReceiveData();
+    if (polling && tx_done != id)
+        interrupt_simulator->setTimeoutMS(UART_ACTIVE_TIMEOUT);
 
-    if (bus.tx_buffer_len) {
+    while (ready && tx_done != id) {
+        sleep = command_gate->commandSleep(&write_complete, deadline, THREAD_INTERRUPTIBLE);
+        if (sleep == THREAD_TIMED_OUT && tx_done != id && !polling && !interrupt_seen) {
+            startPolling();
+            transmitAndReceiveData();
+            clock_absolutetime_interval_to_deadline(abstime, &deadline);
+            continue;
+        }
+        if (sleep != THREAD_AWAKENED)
+            break;
+    }
+
+    if (tx_done != id) {
         // Timed out or interrupted: never touch the caller's buffer after returning
-        bus.tx_buffer = nullptr;
-        bus.tx_buffer_len = 0;
-        toggleInterruptType(UART_IER_ENABLE_TX_EMPTY_INT | UART_IER_ENABLE_THRE_INT_MODE, false);
+        finishTransfer();
         LOG("%s waiting for transfer request", sleep == THREAD_TIMED_OUT ? "Timeout" : "Interrupted");
         return sleep == THREAD_TIMED_OUT ? kIOReturnTimeout : kIOReturnAborted;
     }
@@ -674,11 +745,8 @@ void VoodooUARTController::transmitAndReceiveData() {
                 writeRegister(*bus.tx_buffer++, DW_UART_TX);
                 lsr = readRegister(DW_UART_LSR);
             } while (--bus.tx_buffer_len && !(lsr&UART_LSR_TX_FIFO_FULL));
-            if (!bus.tx_buffer_len) {
-                bus.tx_buffer = nullptr;
-                toggleInterruptType(UART_IER_ENABLE_TX_EMPTY_INT | UART_IER_ENABLE_THRE_INT_MODE, false);
-                command_gate->commandWakeup(&write_complete);
-            }
+            if (!bus.tx_buffer_len)
+                finishTransfer();
         }
     }
     if (lsr & (UART_LSR_DATA_READY|UART_LSR_BREAK_INT)) {
@@ -697,13 +765,48 @@ void VoodooUARTController::transmitAndReceiveData() {
         if (handler)
             handler(target, this, bus.rx_buffer, length);
     }
+    /*
+     * Reading MSR clears a modem status interrupt (CTS changes with flow control). Do it
+     * every time: once the filter masked the interrupts, IIR no longer shows the cause.
+     */
+    UInt32 msr = readRegister(DW_UART_MSR);
     if (status==UART_IIR_RX_LINE_STA_INT) {
-        DBG_LOG("Receiver line status interrupt, LSR: 0x%x", readRegister(DW_UART_LSR));
+        DBG_LOG("Receiver line status interrupt, LSR: 0x%x", lsr);
     } else if (status==UART_IIR_MODEM_STA_INT) {
-        DBG_LOG("Modem status changed! MSR: 0x%x", readRegister(DW_UART_MSR));
+        DBG_LOG("Modem status changed! MSR: 0x%x", msr);
     } else if (status==UART_IIR_BUSY_DETECT) {
         LOG("Detected writing LCR while busy! USR: 0x%x", readRegister(DW_UART_USR));
     }
+}
+
+bool VoodooUARTController::filterInterrupt(IOFilterInterruptEventSource* sender) {
+    /*
+     * Primary interrupt context, only touch the registers. The line may be shared, so check
+     * that the UART asks for service, then mask it until the work loop has handled it.
+     */
+    if (!ready || !device.mmap)
+        return false;
+    UInt32 iir = readRegister(DW_UART_IIR) & UART_IIR_INT_MASK;
+    if (iir == UART_IIR_NO_INT)
+        return false;
+    if (iir == UART_IIR_BUSY_DETECT)
+        readRegister(DW_UART_USR);      // clears it
+    writeRegister(0, DW_UART_IER);
+    interrupt_seen = true;
+    return true;
+}
+
+void VoodooUARTController::interruptOccurred(IOInterruptEventSource* sender, int count) {
+    if (!ready || device.state == UART_SLEEP || polling)
+        return;
+    for (int i = 0; i < UART_SERVICE_ROUNDS; i++) {
+        transmitAndReceiveData();
+        if (!(readRegister(DW_UART_LSR) & (UART_LSR_DATA_READY|UART_LSR_BREAK_INT)))
+            break;
+    }
+    // Unmask; anything that arrived meanwhile raises the interrupt again
+    if (ready)
+        writeRegister(ier, DW_UART_IER);
 }
 
 void VoodooUARTController::simulateInterrupt(IOTimerEventSource* timer) {
