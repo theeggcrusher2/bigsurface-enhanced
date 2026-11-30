@@ -45,7 +45,7 @@ enum SurfaceSAMFeature : UInt32 {
 #define SSH_MAX_RESTORED_EVENTS 32
 
 #define SSH_RX_FIFO_SIZE        16384               // bytes buffered between UART and parser
-#define SSH_RX_BUF_SIZE         2048                // largest message the parser accepts
+#define SSH_RX_BUF_SIZE         4096                // largest message the parser accepts, Linux' SSH_PTL_RX_BUF_LEN
 
 // Timeouts and limits of Linux' ssh_packet_layer.c and ssh_request_layer.c
 #define SSH_ACK_TIMEOUT         1000                // ms until an un-ACKed packet is resent
@@ -290,6 +290,8 @@ private:
     void setAwake(bool state);
 
     IOReturn beginStopGated();
+
+    IOReturn waitForBringUpGated();
 
     IOReturn collectEventsGated(EventKey *events, int *count);
 

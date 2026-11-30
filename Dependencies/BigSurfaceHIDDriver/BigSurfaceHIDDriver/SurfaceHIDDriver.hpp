@@ -40,6 +40,8 @@ public:
 	bool start(IOService *provider) override;
 	
 	void stop(IOService *provider) override;
+
+	void free() override;
     
     IOReturn getHIDDescriptor(SurfaceHIDDeviceType device, SurfaceHIDDescriptor *desc);
     

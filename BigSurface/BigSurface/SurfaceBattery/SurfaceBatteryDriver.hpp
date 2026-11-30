@@ -107,6 +107,8 @@ public:
 	bool start(IOService *provider) override;
 	
 	void stop(IOService *provider) override;
+
+	void free() override;
     
     IOReturn setPowerState(unsigned long whichState, IOService * device) override;
     

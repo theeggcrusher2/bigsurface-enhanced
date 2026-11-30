@@ -270,8 +270,7 @@ IOService *SurfaceBatteryDriver::probe(IOService *provider, SInt32 *score) {
 	if (!super::probe(provider, score))
         return nullptr;
 
-    nub = OSDynamicCast(SurfaceBatteryNub, provider);
-    if (!nub)
+    if (!OSDynamicCast(SurfaceBatteryNub, provider))
         return nullptr;
 
     //TODO: SurfaceBook series have two batteries
@@ -282,7 +281,11 @@ IOService *SurfaceBatteryDriver::probe(IOService *provider, SInt32 *score) {
 //    } else {
 //        LOG("Fall back to default: battery count = 1");
 //    }
-    BatteryManager::createShared(bat_cnt, 1);
+    // The battery state and its VirtualSMC plugin exist once, a second instance must not start
+    if (!BatteryManager::createShared(bat_cnt, 1)) {
+        LOG("Battery manager exists already, not starting another battery driver");
+        return nullptr;
+    }
 
 	//TODO: implement the keys below as well
 	// IB0R: sp4s or sp5s
@@ -295,6 +298,10 @@ IOService *SurfaceBatteryDriver::probe(IOService *provider, SInt32 *score) {
 bool SurfaceBatteryDriver::start(IOService *provider) {
 	if (!super::start(provider))
 		return false;
+
+	// Kept until free(): setProperties() may come from user space while we are terminated
+	nub = OSDynamicCast(SurfaceBatteryNub, provider);
+	nub->retain();
 
 	// AppleSMC presence is a requirement, wait for it.
 	auto dict = nameMatching("AppleSMC");
@@ -439,6 +446,11 @@ void SurfaceBatteryDriver::stop(IOService *provider) {
     super::stop(provider);
 }
 
+void SurfaceBatteryDriver::free() {
+    OSSafeReleaseNULL(nub);
+    super::free();
+}
+
 void SurfaceBatteryDriver::releaseResources() {
     if (nub)
         nub->unregisterBatteryEvent(this);
@@ -466,6 +478,8 @@ IOReturn SurfaceBatteryDriver::setProperties(OSObject *props) {
     OSDictionary* dict = OSDynamicCast(OSDictionary, props);
     if (!dict)
         return kIOReturnBadArgument;
+    if (isInactive() || !nub)
+        return kIOReturnNotReady;
 
     OSNumber *mode = OSDynamicCast(OSNumber, dict->getObject("PerformanceMode"));
     if (!mode)

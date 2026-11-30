@@ -179,11 +179,11 @@ IOService *SurfaceHIDDriver::probe(IOService *provider, SInt32 *score) {
 	if (!super::probe(provider, score))
         return nullptr;
 
-    nub = OSDynamicCast(SurfaceHIDNub, provider);
-    if (!nub)
+    SurfaceHIDNub *hid_nub = OSDynamicCast(SurfaceHIDNub, provider);
+    if (!hid_nub)
         return nullptr;
     
-    OSBoolean *type = OSDynamicCast(OSBoolean, nub->getProperty(SURFACE_LEGACY_HID_STRING));
+    OSBoolean *type = OSDynamicCast(OSBoolean, hid_nub->getProperty(SURFACE_LEGACY_HID_STRING));
     if (!type) {
         LOG("HID nub does not report its HID type");
         return nullptr;
@@ -196,6 +196,10 @@ IOService *SurfaceHIDDriver::probe(IOService *provider, SInt32 *score) {
 bool SurfaceHIDDriver::start(IOService *provider) {
 	if (!super::start(provider))
 		return false;
+
+    // Kept until free(): IOHIDFamily may still ask the devices for reports while we terminate
+    nub = OSDynamicCast(SurfaceHIDNub, provider);
+    nub->retain();
 
     work_loop = IOWorkLoop::workLoop();
     if (!work_loop) {
@@ -316,10 +320,16 @@ void SurfaceHIDDriver::stop(IOService *provider) {
     super::stop(provider);
 }
 
+void SurfaceHIDDriver::free() {
+    OSSafeReleaseNULL(nub);
+    super::free();
+}
+
 void SurfaceHIDDriver::releaseResources() {
     // No more events after unregistering: it is serialised with event delivery by the SSH gate
     ready = false;
-    nub->unregisterHIDEvent(this);
+    if (nub)
+        nub->unregisterHIDEvent(this);
     if (kbd_interrupt) {
         kbd_interrupt->disable();
         work_loop->removeEventSource(kbd_interrupt);

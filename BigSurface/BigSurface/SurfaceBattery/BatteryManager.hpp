@@ -57,7 +57,10 @@ public:
 
 	bool externalPowerConnected();
 
-	static void createShared(UInt8 bat_cnt, UInt8 adp_cnt);
+	/**
+	 *  Create the battery manager, false if it exists already
+	 */
+	static bool createShared(UInt8 bat_cnt, UInt8 adp_cnt);
 
 	static BatteryManager *getShared() {
 		return instance;

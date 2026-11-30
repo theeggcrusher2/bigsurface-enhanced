@@ -338,6 +338,9 @@ IOReturn SurfaceSerialHubDriver::sendControlFrame(UInt8 type, UInt8 seq_id) {
 }
 
 UInt16 SurfaceSerialHubDriver::sendCommand(UInt8 tc, UInt8 tid, UInt8 iid, UInt8 cid, UInt8 *payload, UInt16 payload_len, bool seq) {
+    // Clients may call in while we are torn down (e.g. a property set from user space)
+    if (stopping)
+        return 0;
     Request rq = {};
     rq.tc = tc;
     rq.tid = tid;
@@ -360,6 +363,8 @@ UInt16 SurfaceSerialHubDriver::sendCommand(UInt8 tc, UInt8 tid, UInt8 iid, UInt8
 }
 
 IOReturn SurfaceSerialHubDriver::getResponse(UInt8 tc, UInt8 tid, UInt8 iid, UInt8 cid, UInt8 *payload, UInt16 payload_len, bool seq, UInt8 *buffer, UInt16 buffer_len, UInt16 *received_len, UInt8 tries) {
+    if (stopping)
+        return kIOReturnNotReady;
     Request rq = {};
     rq.tc = tc;
     rq.tid = tid;
@@ -441,7 +446,13 @@ IOReturn SurfaceSerialHubDriver::submitRequestGated(Request *rq) {
     UInt16 payload_len = sizeof(SurfaceSerialCommand) + rq->payload_len;
     UInt16 len = SSH_MSG_LEN(payload_len);
     Packet *pkt = new Packet;
+    if (!pkt)
+        return kIOReturnNoMemory;
     pkt->buffer = new UInt8[len];
+    if (!pkt->buffer) {
+        delete pkt;
+        return kIOReturnNoMemory;
+    }
     pkt->len = len;
 
     SurfaceSerialMessage *msg = reinterpret_cast<SurfaceSerialMessage *>(pkt->buffer);
@@ -639,7 +650,7 @@ IOReturn SurfaceSerialHubDriver::unregisterHandlerGated(EventHandler *key, Event
     // SAM keeps one registration per event, only disable it when the last user is gone
     if (*removed) {
         qe_foreach_element(h, &event_handler_lists[key->tc], entry) {
-            if (h->type == (*removed)->type && h->target_iid == (*removed)->target_iid)
+            if (h->type == (*removed)->type && h->target_iid == (*removed)->target_iid && h->reg_tid == (*removed)->reg_tid)
                 *still_used = true;
         }
     }
@@ -651,6 +662,8 @@ IOReturn SurfaceSerialHubDriver::registerEvent(SurfaceSerialHubClient *client, S
         return kIOReturnInvalid;
 
     EventHandler *h = new EventHandler;
+    if (!h)
+        return kIOReturnNoMemory;
     h->type = type;
     h->tc = tc;
     h->target_iid = iid;
@@ -660,14 +673,15 @@ IOReturn SurfaceSerialHubDriver::registerEvent(SurfaceSerialHubClient *client, S
 
     // Add the handler first so that no event is lost right after enabling it
     bool exists = false;
-    command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::registerHandlerGated), h, &exists);
-    if (exists) {
-        LOG("Event already registered!");
+    IOReturn ret = command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::registerHandlerGated), h, &exists);
+    if (ret != kIOReturnSuccess || exists) {
+        if (exists)
+            LOG("Event already registered!");
         delete h;
-        return kIOReturnAborted;
+        return ret != kIOReturnSuccess ? ret : kIOReturnAborted;
     }
 
-    IOReturn ret = sendEventCommand(type, reg_tid, tc, iid, sequenced, true);
+    ret = sendEventCommand(type, reg_tid, tc, iid, sequenced, true);
     if (ret != kIOReturnSuccess) {
         EventHandler *removed = nullptr;
         bool still_used = false;
@@ -691,7 +705,8 @@ void SurfaceSerialHubDriver::unregisterEvent(SurfaceSerialHubClient *client, Sur
     bool still_used = false;
     command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::unregisterHandlerGated), &key, &removed, &still_used);
     if (removed) {
-        if (!still_used)
+        // Requests fail once we are stopping, a registration SAM keeps only sends events nobody handles
+        if (!still_used && !stopping)
             sendEventCommand(removed->type, removed->reg_tid, tc, removed->target_iid, removed->sequenced, false);
         delete removed;
     }
@@ -897,7 +912,8 @@ IOReturn SurfaceSerialHubDriver::setUARTGated(VoodooUARTController *uart) {
 
 void SurfaceSerialHubDriver::bringUp(IOTimerEventSource *sender) {
     // Thread call with the gate held; requests below drop it while they wait for SAM
-    UInt32 version;
+    UInt32 version = 0;
+    UInt16 received = 0;
     if (stopping || sam_up || bringing_up || !uart_controller)
         return;
     bringing_up = true;
@@ -908,7 +924,8 @@ void SurfaceSerialHubDriver::bringUp(IOTimerEventSource *sender) {
         goto exit;
     }
 
-    if (getResponse(SSH_TC_SAM, SSH_TID_PRIMARY, 0, SSH_CID_SAM_VERSION, nullptr, 0, true, reinterpret_cast<UInt8 *>(&version), 4) != kIOReturnSuccess) {
+    // Like Linux' ssam_get_firmware_version(), the answer is exactly 4 bytes
+    if (getResponse(SSH_TC_SAM, SSH_TID_PRIMARY, 0, SSH_CID_SAM_VERSION, nullptr, 0, true, reinterpret_cast<UInt8 *>(&version), sizeof(version), &received) != kIOReturnSuccess || received != sizeof(version)) {
         LOG("Failed to get SAM version! UART probably misconfigured!");
         uart_controller->logState();
         goto exit_connected;
@@ -958,6 +975,13 @@ IOReturn SurfaceSerialHubDriver::beginStopGated() {
     return kIOReturnSuccess;
 }
 
+IOReturn SurfaceSerialHubDriver::waitForBringUpGated() {
+    // bringUp() wakes &stopping when it is done, its requests drop the gate while they wait
+    while (bringing_up)
+        command_gate->commandSleep(&stopping, THREAD_UNINT);
+    return kIOReturnSuccess;
+}
+
 void SurfaceSerialHubDriver::stop(IOService *provider) {
     // remove() waits for a handler that is running right now
     if (uart_notifier) {
@@ -984,6 +1008,7 @@ void SurfaceSerialHubDriver::stop(IOService *provider) {
 }
 
 void SurfaceSerialHubDriver::free() {
+    OSSafeReleaseNULL(command_gate);
     if (rx_fifo_lock) {
         IOSimpleLockFree(rx_fifo_lock);
         rx_fifo_lock = nullptr;
@@ -1044,6 +1069,8 @@ IOReturn SurfaceSerialHubDriver::setPowerState(unsigned long whichState, IOServi
     if (whatDevice != this)
         return kIOReturnInvalid;
     if (whichState == 0) {
+        // Bring-up publishes the nubs after registering with PM: sleeping now would fail their start
+        command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::waitForBringUpGated));
         if (awake) {
             restore_timer->cancelTimeout();
             // Like Linux, D0 exit/entry only where _DSM says SAM closes its UART handle in D3
@@ -1115,10 +1142,13 @@ void SurfaceSerialHubDriver::releaseResources() {
         work_loop->removeEventSource(retransmit_timer);
         OSSafeReleaseNULL(retransmit_timer);
     }
-    if (command_gate) {
+    /*
+     * The gate itself is kept until free(): nubs and their clients may still call in from
+     * threads IOKit does not serialise with termination. Once it is out of the work loop
+     * runAction() fails with kIOReturnNotReady.
+     */
+    if (command_gate)
         work_loop->removeEventSource(command_gate);
-        OSSafeReleaseNULL(command_gate);
-    }
     OSSafeReleaseNULL(work_loop);
     OSSafeReleaseNULL(uart_controller);
 }

@@ -62,7 +62,7 @@ public:
     
     bool attach(IOService* provider) override;
     
-    void detach(IOService* provider) override;
+    void free() override;
     
     bool start(IOService* provider) override;
     

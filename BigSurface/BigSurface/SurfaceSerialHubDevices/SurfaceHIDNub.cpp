@@ -14,19 +14,24 @@
 OSDefineMetaClassAndStructors(SurfaceHIDNub, SurfaceSerialHubClient)
 
 bool SurfaceHIDNub::attach(IOService* provider) {
-    if (!super::attach(provider))
+    SurfaceSerialHubDriver *hub = OSDynamicCast(SurfaceSerialHubDriver, provider);
+    if (!hub || !super::attach(provider))
         return false;
 
-    ssh = OSDynamicCast(SurfaceSerialHubDriver, provider);
-    if (!ssh)
-        return false;
-
+    /*
+     * Kept until free(), not cleared in detach(): our clients may call in from threads that
+     * IOKit does not serialise with termination. The hub fails such requests once it stops.
+     */
+    if (!ssh) {
+        ssh = hub;
+        ssh->retain();
+    }
     return true;
 }
 
-void SurfaceHIDNub::detach(IOService* provider) {
-    ssh = nullptr;
-    super::detach(provider);
+void SurfaceHIDNub::free() {
+    OSSafeReleaseNULL(ssh);
+    super::free();
 }
 
 bool SurfaceHIDNub::start(IOService *provider) {

@@ -22,7 +22,7 @@ class EXPORT SurfaceHIDDevice : public IOHIDDevice {
 public:
     bool attach(IOService *provider) override;
     
-    void detach(IOService* provider) override;
+    void free() override;
     
     bool handleStart(IOService *provider) override;
     

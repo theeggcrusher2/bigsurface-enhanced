@@ -180,9 +180,9 @@ UInt16 BatteryManager::calculateBatteryStatus(UInt8 index) {
 	return batteries[index].calculateBatteryStatus();
 }
 
-void BatteryManager::createShared(UInt8 bat_cnt, UInt8 adp_cnt) {
+bool BatteryManager::createShared(UInt8 bat_cnt, UInt8 adp_cnt) {
 	if (instance)
-		PANIC("BatteryManager", "attempted to allocate battery manager again");
+		return false;
 	instance = new BatteryManager;
 	if (!instance)
 		PANIC("BatteryManager", "failed to allocate battery manager");
@@ -236,5 +236,6 @@ void BatteryManager::createShared(UInt8 bat_cnt, UInt8 adp_cnt) {
             instance->adapters[i] = SurfaceACAdapter(nullptr, i, instance->stateLock, &instance->state.acInfo[i]);
     }
     instance->adapterCount = adp_cnt;
+    return true;
 }
 

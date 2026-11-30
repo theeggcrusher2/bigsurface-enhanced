@@ -15,12 +15,22 @@ OSDefineMetaClassAndStructors(SurfaceHIDDevice, IOHIDDevice);
 
 bool SurfaceHIDDevice::attach(IOService* provider) {
     // Validate first, so a device that is not usable is never attached
-    api = OSDynamicCast(SurfaceHIDDriver, provider);
-    if (!api || !readDescriptors() || !super::attach(provider)) {
+    SurfaceHIDDriver *driver = OSDynamicCast(SurfaceHIDDriver, provider);
+    if (!driver)
+        return false;
+    api = driver;
+    if (!readDescriptors() || !super::attach(provider)) {
         api = nullptr;
         return false;
     }
+    // Kept until free(), not cleared in detach(): IOHIDFamily may ask for reports while we terminate
+    api->retain();
     return true;
+}
+
+void SurfaceHIDDevice::free() {
+    OSSafeReleaseNULL(api);
+    super::free();
 }
 
 bool SurfaceHIDDevice::readDescriptors() {
@@ -55,11 +65,6 @@ bool SurfaceHIDDevice::readDescriptors() {
     }
 
     return true;
-}
-
-void SurfaceHIDDevice::detach(IOService* provider) {
-    api = nullptr;
-    super::detach(provider);
 }
 
 bool SurfaceHIDDevice::handleStart(IOService *provider) {
