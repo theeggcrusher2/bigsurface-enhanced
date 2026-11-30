@@ -44,12 +44,12 @@ MultitouchReturn VoodooI2CNativeEngine::handleInterruptReport(VoodooI2CMultitouc
         inputTransducer->type = (transducer->type == DigitiserTransducerType::kDigitiserTransducerFinger) ? VoodooInputTransducerType::FINGER : VoodooInputTransducerType::STYLUS;
         
         inputTransducer->isValid = transducer->is_valid;
-        if (inputTransducer->isValid) {
-            valid_touch_count++;
-        }
         
+        // Palms do not count as fingers for the 4 finger gestures and are never picked as the thumb
         if (!transducer->confidence.value()) {
             inputTransducer->fingerType = kMT2FingerTypePalm;
+        } else if (inputTransducer->isValid) {
+            valid_touch_count++;
         }
         
         inputTransducer->isTransducerActive = transducer->tip_switch.value();
@@ -85,15 +85,16 @@ MultitouchReturn VoodooI2CNativeEngine::handleInterruptReport(VoodooI2CMultitouc
     if (valid_touch_count >= 4 || firstTransducer->physical_button.value()) {
         // simple thumb detection: to find the lowest finger touch in the vertical direction.
         UInt32 y_max = 0;
-        int thumb_index = 0;
+        int thumb_index = -1;
         for (int i = 0; i < event.contact_count; i++) {
             VoodooInputTransducer* inputTransducer = &message.transducers[i];
-            if (inputTransducer->isValid && inputTransducer->currentCoordinates.y >= y_max) {
+            if (inputTransducer->isValid && inputTransducer->fingerType != kMT2FingerTypePalm && inputTransducer->currentCoordinates.y >= y_max) {
                 y_max = inputTransducer->currentCoordinates.y;
                 thumb_index = i;
             }
         }
-        message.transducers[thumb_index].fingerType = kMT2FingerTypeThumb;
+        if (thumb_index >= 0)
+            message.transducers[thumb_index].fingerType = kMT2FingerTypeThumb;
     }
         
     super::messageClient(kIOMessageVoodooInputMessage, voodooInputInstance, &message, sizeof(VoodooInputEvent));

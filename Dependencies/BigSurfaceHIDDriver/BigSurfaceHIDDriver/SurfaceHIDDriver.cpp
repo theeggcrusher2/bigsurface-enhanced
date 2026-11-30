@@ -164,10 +164,12 @@ bool SurfaceHIDDriver::start(IOService *provider) {
     }
     if (!keyboard->init() || !keyboard->attach(this)) {
         LOG("Could not init keyboard device");
+        OSSafeReleaseNULL(keyboard);
         goto exit;
     }
     if (!keyboard->start(this)) {
         keyboard->detach(this);
+        OSSafeReleaseNULL(keyboard);
         LOG("Could not start keyboard device");
         goto exit;
     }

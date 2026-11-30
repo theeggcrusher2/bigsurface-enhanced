@@ -116,25 +116,17 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerReport(AbsoluteTime times
     if (!digitiser.transducers)
         return;
     
+    /*
+     * In hybrid mode the reports of a frame fill the wrappers in order, the frame's first report
+     * (contact count != 0) restarts the counter. Upstream also picks the wrapper from the first
+     * ContactIdentifier, which assumes ids start at 0 and have no gaps: after lifting the first of
+     * two fingers the remaining one lands in the second wrapper and the engine, which reads the
+     * first contact_count transducers, no longer sees it. So only the counter is used.
+     */
     VoodooI2CHIDTransducerWrapper* wrapper;
     wrapper = OSDynamicCast(VoodooI2CHIDTransducerWrapper, digitiser.wrappers->getObject(digitiser.current_report - 1));
     if (!wrapper)
         return;
-
-    /*
-     * Like upstream: in hybrid mode the report counter is nearly always the right wrapper, but
-     * after a lost report the first ContactIdentifier tells which one this report belongs to.
-     */
-    UInt8 finger_count = digitiser.fingers->getCount();
-    if (finger_count && wrapper->first_identifier) {
-        UInt8 first_identifier = wrapper->first_identifier->getValue();
-        UInt8 actual_index = (first_identifier + finger_count) / finger_count - 1;
-        if (actual_index != digitiser.current_report - 1) {
-            VoodooI2CHIDTransducerWrapper* actual = OSDynamicCast(VoodooI2CHIDTransducerWrapper, digitiser.wrappers->getObject(actual_index));
-            if (actual)
-                wrapper = actual;
-        }
-    }
 
     for (int i = 0; i < wrapper->transducers->getCount(); i++) {
         VoodooI2CDigitiserTransducer* transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, wrapper->transducers->getObject(i));
@@ -626,14 +618,6 @@ IOReturn VoodooI2CMultitouchHIDEventDriver::parseElements() {
                 wrapper->transducers->setObject(transducer);
                 transducer->release();
                 digitiser.transducers->setObject(transducer);
-            }
-
-            VoodooI2CDigitiserTransducer* first = OSDynamicCast(VoodooI2CDigitiserTransducer, wrapper->transducers->getObject(0));
-            OSArray* first_elements = first && first->collection ? first->collection->getChildElements() : nullptr;
-            for (int j = 0; first_elements && j < first_elements->getCount(); j++) {
-                IOHIDElement* element = OSDynamicCast(IOHIDElement, first_elements->getObject(j));
-                if (element && element->conformsTo(kHIDPage_Digitizer, kHIDUsage_Dig_ContactIdentifier))
-                    wrapper->first_identifier = element;
             }
             
             wrapper->release();

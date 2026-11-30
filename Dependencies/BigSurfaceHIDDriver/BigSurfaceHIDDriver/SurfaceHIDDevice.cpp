@@ -14,13 +14,16 @@
 OSDefineMetaClassAndStructors(SurfaceHIDDevice, IOHIDDevice);
 
 bool SurfaceHIDDevice::attach(IOService* provider) {
-    if (!super::attach(provider))
-        return false;
-    
+    // Validate first, so a device that is not usable is never attached
     api = OSDynamicCast(SurfaceHIDDriver, provider);
-    if (!api)
+    if (!api || !readDescriptors() || !super::attach(provider)) {
+        api = nullptr;
         return false;
-    
+    }
+    return true;
+}
+
+bool SurfaceHIDDevice::readDescriptors() {
     if (api->getHIDDescriptor(device, &descriptor) != kIOReturnSuccess) {
         LOG("Failed to get HID descriptor!");
         return false;

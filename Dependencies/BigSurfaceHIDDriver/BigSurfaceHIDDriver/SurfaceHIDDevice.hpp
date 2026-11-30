@@ -43,6 +43,8 @@ public:
     
 private:
     SurfaceHIDDriver*       api {nullptr};
+
+    bool readDescriptors();
     SurfaceHIDDescriptor    descriptor;
     SurfaceHIDAttributes    attributes;
     SurfaceHIDDeviceType    device;

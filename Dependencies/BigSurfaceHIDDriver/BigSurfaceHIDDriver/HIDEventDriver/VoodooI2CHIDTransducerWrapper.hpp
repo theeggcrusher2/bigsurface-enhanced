@@ -16,7 +16,6 @@ class EXPORT VoodooI2CHIDTransducerWrapper : public OSObject {
 
  public:
     OSArray*      transducers;
-    IOHIDElement* first_identifier = nullptr;   // ContactIdentifier of the first finger in this report
 
     bool init() override;
     void free() override;

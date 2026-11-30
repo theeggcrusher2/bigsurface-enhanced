@@ -181,8 +181,9 @@ Laptop Studio) and `_L57` (Laptop 1/2). If lid wake does not work, point the `_P
 - Touchpads that do not report their maximum contact count get 5 contacts instead of none
 - VoodooInput updated to 1.1.7. Touchpad code synced with upstream VoodooI2CHID: palms (confidence bit) are passed on
   instead of moving the pointer, buttons are mapped by usage (a third button is no longer ignored), the Precision Touchpad
-  Surface/Button switches are turned on, multi-report frames keep the right contact ids, and the native force touch engine
-  is upstream's
+  Surface/Button switches are turned on, and the native engine is upstream's, except that palms are never picked as the
+  thumb. Reports of a multi-report frame are taken in order: upstream's guess from the first contact id loses the
+  remaining finger after the first of two is lifted
 - Type Cover: key reports no longer go through the touch path (each key press re-sent the last touch frame), and the
   keyboard element list is released when the driver stops
 - HID feature reports are bounded and errors are passed back to IOHIDFamily instead of being reported as success; the
