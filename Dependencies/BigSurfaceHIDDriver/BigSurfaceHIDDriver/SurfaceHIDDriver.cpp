@@ -185,43 +185,66 @@ bool SurfaceHIDDriver::start(IOService *provider) {
     work_loop->addEventSource(kbd_interrupt);
     kbd_interrupt->enable();
 
-    if (!legacy) {
-        touchpad = OSTypeAlloc(SurfaceHIDDevice);
-        if (!touchpad) {
-            LOG("Could not create touchpad device");
-            goto exit;
-        }
-        touchpad->device = SurfaceTouchpadDevice;
-        touchpad->device_name = "Surface Touchpad";
-        if (!touchpad->init() || !touchpad->attach(this)) {
-            LOG("Could not init Surface touchpad device");
-            goto exit;
-        }
-        if (!touchpad->start(this)) {
-            touchpad->detach(this);
-            LOG("Could not start Surface touchpad device");
-            goto exit;
-        }
-        tpd_report = IOBufferMemoryDescriptor::withCapacity(SURFACE_HID_MAX_REPORT_LEN, kIODirectionNone);
-        tpd_queue = createQueue();
-        if (!tpd_report || !tpd_queue) {
-            LOG("Could not allocate touchpad report buffers");
-            goto exit;
-        }
-        tpd_interrupt = IOInterruptEventSource::interruptEventSource(this, OSMemberFunctionCast(IOInterruptEventAction, this, &SurfaceHIDDriver::touchpadInputReceived));
-        if (!tpd_interrupt) {
-            LOG("Could not create touchpad interrupt event!");
-            goto exit;
-        }
-        work_loop->addEventSource(tpd_interrupt);
-        tpd_interrupt->enable();
-    }
+    // Like Linux, the touchpad is a device of its own: the keyboard keeps working without it
+    if (!legacy && nub->hasTouchpad() && !startTouchpad())
+        releaseTouchpad();
     ready = true;
     
 	return true;
 exit:
     releaseResources();
     return false;
+}
+
+bool SurfaceHIDDriver::startTouchpad() {
+    tpd_report = IOBufferMemoryDescriptor::withCapacity(SURFACE_HID_MAX_REPORT_LEN, kIODirectionNone);
+    tpd_queue = createQueue();
+    if (!tpd_report || !tpd_queue) {
+        LOG("Could not allocate touchpad report buffers");
+        return false;
+    }
+    tpd_interrupt = IOInterruptEventSource::interruptEventSource(this, OSMemberFunctionCast(IOInterruptEventAction, this, &SurfaceHIDDriver::touchpadInputReceived));
+    if (!tpd_interrupt || work_loop->addEventSource(tpd_interrupt) != kIOReturnSuccess) {
+        LOG("Could not create touchpad interrupt event!");
+        OSSafeReleaseNULL(tpd_interrupt);
+        return false;
+    }
+    tpd_interrupt->enable();
+
+    touchpad = OSTypeAlloc(SurfaceHIDDevice);
+    if (!touchpad) {
+        LOG("Could not create touchpad device");
+        return false;
+    }
+    touchpad->device = SurfaceTouchpadDevice;
+    touchpad->device_name = "Surface Touchpad";
+    if (!touchpad->init() || !touchpad->attach(this)) {
+        LOG("Could not init Surface touchpad device");
+        OSSafeReleaseNULL(touchpad);
+        return false;
+    }
+    if (!touchpad->start(this)) {
+        touchpad->detach(this);
+        OSSafeReleaseNULL(touchpad);
+        LOG("Could not start Surface touchpad device, continuing without touchpad");
+        return false;
+    }
+    return true;
+}
+
+void SurfaceHIDDriver::releaseTouchpad() {
+    if (tpd_interrupt) {
+        tpd_interrupt->disable();
+        work_loop->removeEventSource(tpd_interrupt);
+        OSSafeReleaseNULL(tpd_interrupt);
+    }
+    OSSafeReleaseNULL(tpd_report);
+    destroyQueue(&tpd_queue);
+    if (touchpad) {
+        touchpad->stop(this);
+        touchpad->detach(this);
+        OSSafeReleaseNULL(touchpad);
+    }
 }
 
 void SurfaceHIDDriver::stop(IOService *provider) {
@@ -238,27 +261,16 @@ void SurfaceHIDDriver::releaseResources() {
         work_loop->removeEventSource(kbd_interrupt);
         OSSafeReleaseNULL(kbd_interrupt);
     }
-    if (tpd_interrupt) {
-        tpd_interrupt->disable();
-        work_loop->removeEventSource(tpd_interrupt);
-        OSSafeReleaseNULL(tpd_interrupt);
-    }
+    releaseTouchpad();
     OSSafeReleaseNULL(work_loop);
     
     OSSafeReleaseNULL(kbd_report);
-    OSSafeReleaseNULL(tpd_report);
     destroyQueue(&kbd_queue);
-    destroyQueue(&tpd_queue);
     
     if (keyboard) {
         keyboard->stop(this);
         keyboard->detach(this);
         OSSafeReleaseNULL(keyboard);
-    }
-    if (touchpad) {
-        touchpad->stop(this);
-        touchpad->detach(this);
-        OSSafeReleaseNULL(touchpad);
     }
 }
 
@@ -278,6 +290,6 @@ IOReturn SurfaceHIDDriver::getRawReport(SurfaceHIDDeviceType device, UInt8 repor
     return nub->getHIDRawReport(device, report_id, buffer, len);
 }
 
-void SurfaceHIDDriver::setRawReport(SurfaceHIDDeviceType device, UInt8 report_id, bool feature, UInt8 *buffer, UInt16 len) {
-    nub->setHIDRawReport(device, report_id, feature, buffer, len);
+IOReturn SurfaceHIDDriver::setRawReport(SurfaceHIDDeviceType device, UInt8 report_id, bool feature, UInt8 *buffer, UInt16 len) {
+    return nub->setHIDRawReport(device, report_id, feature, buffer, len);
 }

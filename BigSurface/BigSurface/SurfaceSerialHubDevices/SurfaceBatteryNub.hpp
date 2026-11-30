@@ -89,12 +89,6 @@ public:
     IOReturn getBatteryConnection(UInt8 index, bool *connected);
 
     /*
-     * index: The index of battery, start with 1
-     * Returned OSArray bix need to be released by the caller!
-     */
-    IOReturn getBatteryInformation(UInt8 index, OSArray **bix);
-
-    /*
      * Raw _BIX data of the battery, strings are NUL terminated.
      */
     IOReturn getBatteryInformation(UInt8 index, SurfaceBatteryBIX *bix);
@@ -148,7 +142,9 @@ private:
     EventHandler            handler {nullptr};
 
     UInt16  temp_sensors {0};
+    UInt8   bat_temp_sensor {0};        // sensor with the battery temperature, 0 if none
     UInt8   bat_temp_failures {0};
+    bool    sta_warned {false};
     char    temp_sensor_names[SURFACE_TEMP_SENSOR_MAX][SURFACE_TEMP_SENSOR_NAME_LEN];
 
     void probeTemperatureSensors();

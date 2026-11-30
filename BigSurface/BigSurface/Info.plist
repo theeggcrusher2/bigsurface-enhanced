@@ -46,8 +46,6 @@
 			<string>SurfaceBatteryDriver</string>
 			<key>IOProviderClass</key>
 			<string>SurfaceBatteryNub</string>
-			<key>PerformanceMode</key>
-			<integer>1</integer>
 		</dict>
 		<key>Surface Battery SMBus Controller</key>
 		<dict>

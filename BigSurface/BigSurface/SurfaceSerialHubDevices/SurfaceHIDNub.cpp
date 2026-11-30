@@ -34,6 +34,8 @@ bool SurfaceHIDNub::start(IOService *provider) {
         return false;
     
     SurfaceHIDDescriptor desc;
+    tid = ssh->hidTargetID();
+    touchpad = ssh->hasFeature(SurfaceSAMFeatureHIDTouchpad);
     // Only the Surface Laptop 1/2 have the legacy keyboard, do not wait for it on other known models
     legacy = ssh->hasFeature(SurfaceSAMFeatureLegacyKeyboard) || !ssh->isKnownModel();
     if (!legacy || getHIDDescriptor(SurfaceLegacyKeyboardDevice, &desc) != kIOReturnSuccess) {
@@ -41,7 +43,9 @@ bool SurfaceHIDNub::start(IOService *provider) {
         if (getHIDDescriptor(SurfaceKeyboardDevice, &desc) != kIOReturnSuccess)
             return false;
     }
-    LOG("HID version %d", !legacy+1);
+    if (legacy)
+        touchpad = false;
+    LOG("HID version %d, tid %d%s", !legacy+1, tid, touchpad ? ", touchpad" : "");
     setProperty(SURFACE_LEGACY_HID_STRING, legacy);
     
     PMinit();
@@ -71,24 +75,28 @@ IOReturn SurfaceHIDNub::registerHIDEvent(OSObject* owner, EventHandler _handler)
         return kIOReturnNoResources;
     }
     
-    IOReturn ret;
-    if (legacy)
-        ret = ssh->registerEvent(this, SurfaceSerialEventHostManagedV1, SSH_TC_KBD, SurfaceLegacyKeyboardDevice);
-    else {
-        ret = ssh->registerEvent(this, SurfaceSerialEventHostManagedV2, SSH_TC_HID, SurfaceKeyboardDevice);
-        if (ret == kIOReturnSuccess) {
-            ret = ssh->registerEvent(this, SurfaceSerialEventHostManagedV2, SSH_TC_HID, SurfaceTouchpadDevice);
-            // Do not leave the keyboard registered, a later attempt would see it as a duplicate
-            if (ret != kIOReturnSuccess)
-                ssh->unregisterEvent(this, SurfaceSerialEventHostManagedV2, SSH_TC_HID, SurfaceKeyboardDevice);
-        }
-    }
-    if (ret != kIOReturnSuccess)
-        return ret;
-    
+    // Set before enabling the events, one may arrive right away
     target = owner;
     handler = _handler;
-    return kIOReturnSuccess;
+
+    // Like Linux' surface_hid and surface_kbd, input events are not sequenced
+    IOReturn ret;
+    if (legacy)
+        ret = ssh->registerEvent(this, SurfaceSerialEventHostManagedV1, SSH_TC_KBD, SurfaceLegacyKeyboardDevice, false);
+    else {
+        ret = ssh->registerEvent(this, SurfaceSerialEventHostManagedV2, SSH_TC_HID, SurfaceKeyboardDevice, false, tid);
+        // The touchpad is a separate device, the keyboard works without it
+        if (ret == kIOReturnSuccess && touchpad &&
+            ssh->registerEvent(this, SurfaceSerialEventHostManagedV2, SSH_TC_HID, SurfaceTouchpadDevice, false, tid) != kIOReturnSuccess) {
+            LOG("Could not enable touchpad events, continuing without touchpad");
+            touchpad = false;
+        }
+    }
+    if (ret != kIOReturnSuccess) {
+        target = nullptr;
+        handler = nullptr;
+    }
+    return ret;
 }
 
 void SurfaceHIDNub::unregisterHIDEvent(OSObject* owner) {
@@ -99,7 +107,8 @@ void SurfaceHIDNub::unregisterHIDEvent(OSObject* owner) {
             ssh->unregisterEvent(this, SurfaceSerialEventHostManagedV1, SSH_TC_KBD, SurfaceLegacyKeyboardDevice);
         else {
             ssh->unregisterEvent(this, SurfaceSerialEventHostManagedV2, SSH_TC_HID, SurfaceKeyboardDevice);
-            ssh->unregisterEvent(this, SurfaceSerialEventHostManagedV2, SSH_TC_HID, SurfaceTouchpadDevice);
+            if (touchpad)
+                ssh->unregisterEvent(this, SurfaceSerialEventHostManagedV2, SSH_TC_HID, SurfaceTouchpadDevice);
         }
         target = nullptr;
         handler = nullptr;
@@ -117,19 +126,15 @@ void SurfaceHIDNub::eventReceived(UInt8 tc, UInt8 tid, UInt8 iid, UInt8 cid, UIn
         
         device = SurfaceLegacyKeyboardDevice;
     } else {
-        if (cid != SSH_EVENT_CID_HID_INPUT || tid != SSH_TID_SECONDARY)
+        if (cid != SSH_EVENT_CID_HID_INPUT || tid != this->tid)
             goto error;
         
-        switch (iid) {
-            case SurfaceKeyboardDevice:
-                device = SurfaceKeyboardDevice;
-                break;
-            case SurfaceTouchpadDevice:
-                device = SurfaceTouchpadDevice;
-                break;
-            default:
-                goto error;
-        }
+        if (iid == SurfaceKeyboardDevice)
+            device = SurfaceKeyboardDevice;
+        else if (iid == SurfaceTouchpadDevice && touchpad)
+            device = SurfaceTouchpadDevice;
+        else
+            goto error;
     }
     
     if (handler)
@@ -164,48 +169,39 @@ IOReturn SurfaceHIDNub::getLegacyData(SurfaceHIDDeviceType device, SurfaceHIDDes
 }
 
 IOReturn SurfaceHIDNub::getData(SurfaceHIDDeviceType device, SurfaceHIDDescriptorEntryType entry, UInt8 *buffer, UInt16 buffer_len) {
-    UInt8 cache[SURFACE_HID_DESC_HEADER_SIZE + 0x76];    // 0x76 is used by windows driver
-    SurfaceHIDDescriptorBufferHeader *cache_as_buf = reinterpret_cast<SurfaceHIDDescriptorBufferHeader *>(cache);
-    
-    UInt16 rx_data_len = sizeof(cache) - SURFACE_HID_DESC_HEADER_SIZE;
-    UInt16 offset = 0;
-    UInt16 length = rx_data_len;
-    UInt16 remain_len = buffer_len;
-    UInt16 response_len;
-    
-    cache_as_buf->entry = entry;
-    cache_as_buf->finished = false;
-    
-    while (!cache_as_buf->finished && offset < buffer_len) {
-        response_len = rx_data_len > remain_len ? SURFACE_HID_DESC_HEADER_SIZE + remain_len : sizeof(cache);
-        
-        cache_as_buf->offset = offset;
-        cache_as_buf->length = length;
+    // Read in slices like Linux' ssam_hid_get_descriptor(), 0x76 is what the Windows driver uses
+    UInt8 cache[SURFACE_HID_DESC_HEADER_SIZE + 0x76];
+    SurfaceHIDDescriptorBufferHeader *slice = reinterpret_cast<SurfaceHIDDescriptorBufferHeader *>(cache);
+    const UInt16 slice_len = sizeof(cache) - SURFACE_HID_DESC_HEADER_SIZE;
+    UInt32 offset = 0;
 
-        if (ssh->getResponse(SSH_TC_HID, SSH_TID_SECONDARY, device, SSH_CID_HID_GET_DESCRIPTOR, cache, SURFACE_HID_DESC_HEADER_SIZE, true, cache, response_len) != kIOReturnSuccess) {
+    slice->finished = false;
+    while (!slice->finished && offset < buffer_len) {
+        slice->entry = entry;
+        slice->offset = offset;
+        slice->length = slice_len;
+        slice->finished = false;
+
+        if (ssh->getResponse(SSH_TC_HID, tid, device, SSH_CID_HID_GET_DESCRIPTOR, cache, SURFACE_HID_DESC_HEADER_SIZE, true, cache, sizeof(cache)) != kIOReturnSuccess) {
             LOG("Failed to get data from SSH!");
             return kIOReturnError;
         }
 
-        offset = cache_as_buf->offset;
-        length = cache_as_buf->length;
+        offset = slice->offset;
+        UInt32 length = slice->length;
 
         // Don't mess stuff up in case we receive garbage.
-        if (length > rx_data_len || offset > buffer_len) {
+        if (length > slice_len || offset > buffer_len) {
             LOG("Received bogus data!");
             return kIOReturnError;
         }
-
         if (offset + length > buffer_len) {
-            LOG("Not enough space for buffer, need at least %d", offset+length);
+            LOG("Not enough space for buffer, need at least %u", offset + length);
             length = buffer_len - offset;
         }
 
-        memcpy(buffer + offset, &cache_as_buf->data[0], length);
-
+        memcpy(buffer + offset, &slice->data[0], length);
         offset += length;
-        remain_len -= length;
-        length = rx_data_len;
     }
 
     if (offset != buffer_len) {
@@ -231,14 +227,18 @@ IOReturn SurfaceHIDNub::getHIDRawReport(SurfaceHIDDeviceType device, UInt8 repor
         
         memcpy(buffer, report, SURFACE_LEGACY_FEAT_REPORT_SIZE);
         return kIOReturnSuccess;
-    } else
-        return ssh->getResponse(SSH_TC_HID, SSH_TID_SECONDARY, device, SSH_CID_HID_GET_FEAT_REPORT, &report_id, 1, true, buffer, len);
+    }
+    // Like Linux, the buffer length is only the maximum, SAM may answer with less
+    return ssh->getResponse(SSH_TC_HID, tid, device, SSH_CID_HID_GET_FEAT_REPORT, &report_id, 1, true, buffer, len);
 }
 
-void SurfaceHIDNub::setHIDRawReport(SurfaceHIDDeviceType device, UInt8 report_id, bool feature, UInt8 *buffer, UInt16 len) {
-    if (!legacy) {
-        UInt8 cid = feature ? SSH_CID_HID_SET_FEAT_REPORT : SSH_CID_HID_OUT_REPORT;
-        buffer[0] = report_id;
-        ssh->sendCommand(SSH_TC_HID, SSH_TID_SECONDARY, device, cid, buffer, len, true);
-    }
+IOReturn SurfaceHIDNub::setHIDRawReport(SurfaceHIDDeviceType device, UInt8 report_id, bool feature, UInt8 *buffer, UInt16 len) {
+    // The legacy keyboard has no output reports (Linux uses one only for the caps lock LED)
+    if (legacy)
+        return kIOReturnUnsupported;
+    if (!buffer || !len)
+        return kIOReturnBadArgument;
+    UInt8 cid = feature ? SSH_CID_HID_SET_FEAT_REPORT : SSH_CID_HID_OUT_REPORT;
+    buffer[0] = report_id;
+    return ssh->sendCommand(SSH_TC_HID, tid, device, cid, buffer, len, true) ? kIOReturnSuccess : kIOReturnError;
 }

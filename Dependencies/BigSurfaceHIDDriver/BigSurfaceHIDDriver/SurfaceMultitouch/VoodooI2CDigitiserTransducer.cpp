@@ -40,6 +40,7 @@ VoodooI2CDigitiserTransducer* VoodooI2CDigitiserTransducer::transducer(Digitiser
     transducer->type        = transducer_type;
     transducer->collection  = digitizer_collection;
     transducer->in_range    = false;
+    transducer->confidence.update(1, 0);
 
 exit:
     return transducer;

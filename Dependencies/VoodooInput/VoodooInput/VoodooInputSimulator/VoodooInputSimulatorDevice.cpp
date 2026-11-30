@@ -8,6 +8,7 @@
 #include "VoodooInput.hpp"
 #include "VoodooInputSimulatorDevice.hpp"
 #include "../VoodooInputMultitouch/MultitouchHelpers.h"
+#include "VoodooInputIDs.hpp"
 
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOCommandGate.h>
@@ -236,6 +237,10 @@ bool VoodooInputSimulatorDevice::start(IOService* provider) {
         releaseResources();
         return false;
     }
+
+    PMinit();
+    provider->joinPMtree(this);
+    registerPowerDriver(this, PMPowerStates, kIOPMNumberPowerStates);
         
     new_get_report_buffer = nullptr;
     
@@ -246,7 +251,21 @@ bool VoodooInputSimulatorDevice::start(IOService* provider) {
 
 void VoodooInputSimulatorDevice::stop(IOService* provider) {
     releaseResources();
+    
+    PMstop();
+    
     super::stop(provider);
+}
+
+IOReturn VoodooInputSimulatorDevice::setPowerState(unsigned long whichState, IOService* whatDevice) {
+    if (whatDevice != this)
+        return kIOReturnInvalid;
+    if (whichState == 0) {
+        // ready_for_reports = false;
+    } else {
+        // ready_for_reports = true;
+    }
+    return kIOPMAckImplied;
 }
 
 void VoodooInputSimulatorDevice::releaseResources() {
@@ -483,7 +502,7 @@ OSNumber* VoodooInputSimulatorDevice::newPrimaryUsagePageNumber() const {
 }
 
 OSNumber* VoodooInputSimulatorDevice::newProductIDNumber() const {
-    return OSNumber::withNumber(0x272, 32);
+    return OSNumber::withNumber(VoodooInputGetProductId(), 32);
 }
 
 OSString* VoodooInputSimulatorDevice::newProductString() const {
@@ -499,7 +518,7 @@ OSString* VoodooInputSimulatorDevice::newTransportString() const {
 }
 
 OSNumber* VoodooInputSimulatorDevice::newVendorIDNumber() const {
-    return OSNumber::withNumber(0x5ac, 16);
+    return OSNumber::withNumber(kVoodooInputVendorApple, 16);
 }
 
 OSNumber* VoodooInputSimulatorDevice::newLocationIDNumber() const {

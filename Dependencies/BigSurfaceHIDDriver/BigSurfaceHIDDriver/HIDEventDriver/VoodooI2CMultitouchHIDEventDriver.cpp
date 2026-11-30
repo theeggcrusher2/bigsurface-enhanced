@@ -43,7 +43,7 @@ void VoodooI2CMultitouchHIDEventDriver::calibrateJustifiedPreferredStateElement(
 }
 
 bool VoodooI2CMultitouchHIDEventDriver::willTerminate(IOService* provider, IOOptionBits options) {
-    if (hid_interface->isOpen(this))
+    if (hid_interface && hid_interface->isOpen(this))
         hid_interface->close(this);
 
     return super::willTerminate(provider, options);
@@ -101,6 +101,7 @@ void VoodooI2CMultitouchHIDEventDriver::handleInterruptReport(AbsoluteTime times
     if (digitiser.current_report == digitiser.report_count) {
         VoodooI2CMultitouchEvent event;
         event.contact_count = digitiser.current_contact_count;
+        event.external_buttons = digitiser.external_buttons.value();
         event.transducers = digitiser.transducers;
 
         forwardReport(event, timestamp);
@@ -120,6 +121,21 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerReport(AbsoluteTime times
     if (!wrapper)
         return;
 
+    /*
+     * Like upstream: in hybrid mode the report counter is nearly always the right wrapper, but
+     * after a lost report the first ContactIdentifier tells which one this report belongs to.
+     */
+    UInt8 finger_count = digitiser.fingers->getCount();
+    if (finger_count && wrapper->first_identifier) {
+        UInt8 first_identifier = wrapper->first_identifier->getValue();
+        UInt8 actual_index = (first_identifier + finger_count) / finger_count - 1;
+        if (actual_index != digitiser.current_report - 1) {
+            VoodooI2CHIDTransducerWrapper* actual = OSDynamicCast(VoodooI2CHIDTransducerWrapper, digitiser.wrappers->getObject(actual_index));
+            if (actual)
+                wrapper = actual;
+        }
+    }
+
     for (int i = 0; i < wrapper->transducers->getCount(); i++) {
         VoodooI2CDigitiserTransducer* transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, wrapper->transducers->getObject(i));
         if (transducer)
@@ -127,12 +143,14 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerReport(AbsoluteTime times
     }
     
     // Now handle button report
-    if (digitiser.primaryButton) { // there can't be secondary button without primary
+    if (digitiser.primaryButton || digitiser.secondaryButton || digitiser.tertiaryButton) {
         VoodooI2CDigitiserTransducer* transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, digitiser.transducers->getObject(0));
         if (transducer) {
-            setButtonState(&transducer->physical_button, 0, digitiser.primaryButton->getValue(), timestamp);
-            if (digitiser.secondaryButton)
-                setButtonState(&transducer->physical_button, 1, digitiser.secondaryButton->getValue(), timestamp);
+            IOHIDElement* buttons[] = { digitiser.primaryButton, digitiser.secondaryButton, digitiser.tertiaryButton };
+            for (int i = 0; i < 3; i++) {
+                if (buttons[i])
+                    setButtonStateForUsage(transducer, buttons[i]->getUsage(), buttons[i]->getValue(), timestamp);
+            }
         }
     }
 
@@ -155,6 +173,7 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerReport(AbsoluteTime times
 void VoodooI2CMultitouchHIDEventDriver::handleDigitizerTransducerReport(VoodooI2CDigitiserTransducer* transducer, AbsoluteTime timestamp, UInt32 report_id) {
     bool handled = false;
     bool has_confidence = false;
+    bool has_valid = false;
     UInt32 element_index = 0;
     UInt32 element_count = 0;
     
@@ -211,7 +230,7 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerTransducerReport(VoodooI2
                 }
                 break;
             case kHIDPage_Button:
-                setButtonState(&transducer->physical_button, (usage - 1), value, timestamp);
+                setButtonStateForUsage(transducer, usage, value, timestamp);
                 handled    |= element_is_current;
                 break;
             case kHIDPage_Digitizer:
@@ -228,6 +247,14 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerTransducerReport(VoodooI2
                         break;
                     case kHIDUsage_Dig_InRange:
                         transducer->in_range = value != 0;
+                        handled    |= element_is_current;
+                        break;
+                    // Like Linux' hid-multitouch and upstream: a contact without confidence is a palm,
+                    // it stays in the report so that gestures are not cut short when it appears
+                    case kHIDUsage_Dig_Confidence:
+                    case kHIDUsage_Dig_Quality:
+                        transducer->confidence.update(value, timestamp);
+                        has_confidence = true;
                         handled    |= element_is_current;
                         break;
                     case kHIDUsage_Dig_TipPressure:
@@ -267,13 +294,8 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerTransducerReport(VoodooI2
                         handled    |= element_is_current;
                         break;
                     case kHIDUsage_Dig_DataValid:
-                    case kHIDUsage_Dig_TouchValid:
-                    case kHIDUsage_Dig_Quality:
-                        if (value)
-                            transducer->is_valid = true;
-                        else
-                            transducer->is_valid = false;
-                        has_confidence = true;
+                        transducer->is_valid = value != 0;
+                        has_valid = true;
                         handled    |= element_is_current;
                         break;
                     case kHIDUsage_Dig_BarrelPressure:
@@ -315,6 +337,8 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerTransducerReport(VoodooI2
     }
 
     if (!has_confidence)
+        transducer->confidence.update(1, timestamp);
+    if (!has_valid)
         transducer->is_valid = true;
 }
 
@@ -443,15 +467,18 @@ IOReturn VoodooI2CMultitouchHIDEventDriver::parseDigitizerElement(IOHIDElement* 
                 for (int j = 0; j < sub_array->getCount(); j++) {
                     IOHIDElement* sub_element = OSDynamicCast(IOHIDElement, sub_array->getObject(j));
 
-                    if (sub_element->conformsTo(kHIDPage_Digitizer, kHIDUsage_Dig_DeviceMode)) {
+                    if (sub_element->conformsTo(kHIDPage_Digitizer, kHIDUsage_Dig_DeviceMode))
                         digitiser.input_mode = sub_element;
-                        
-                        return kIOReturnSuccess;
-                    }
+                    // Function switch report (Windows PTP): surface switch 0x57, button switch 0x58
+                    else if (sub_element->getUsagePage() == kHIDPage_Digitizer && sub_element->getUsage() == 0x57)
+                        digitiser.surface_switch = sub_element;
+                    else if (sub_element->getUsagePage() == kHIDPage_Digitizer && sub_element->getUsage() == 0x58)
+                        digitiser.button_switch = sub_element;
                 }
             }
         }
-        IOLog("%s::%s Failed to find DeviceMode when parsing configuration page!\n", getName(), name);
+        if (!digitiser.input_mode)
+            IOLog("%s::%s Failed to find DeviceMode when parsing configuration page!\n", getName(), name);
         
         return kIOReturnSuccess;
     }
@@ -507,22 +534,21 @@ IOReturn VoodooI2CMultitouchHIDEventDriver::parseDigitizerElement(IOHIDElement* 
             continue;
         }
         
-        // On some machines (Namely Dell Latitude 7390 2-in-1) the primary button has kHIDUsage_Button_2, and the secondary button has kHIDUsage_Button_3
-        // Address cases involving kHIDUsage_Button_3
-        if (element->conformsTo(kHIDPage_Button) && element->getUsage() <= kHIDUsage_Button_3) {
-            if (digitiser.primaryButton == nullptr) {
-                digitiser.primaryButton = element;
-            }
-            else if (element->getUsage() > digitiser.primaryButton->getUsage()) {
-                // Candidate for a secondary button
-                if (digitiser.secondaryButton == nullptr || element->getUsage() < digitiser.secondaryButton->getUsage()) {
+        // Button usages 1/2/3 have a fixed meaning: 1 is the button integrated with the
+        // digitizer, 2 and 3 are external primary/secondary buttons
+        if (element->conformsTo(kHIDPage_Button)) {
+            switch (element->getUsage()) {
+                case kHIDUsage_Button_1:
+                    digitiser.primaryButton = element;
+                    break;
+                case kHIDUsage_Button_2:
                     digitiser.secondaryButton = element;
-                }
-            }
-            else if (element->getUsage() < digitiser.primaryButton->getUsage()) {
-                // This is the new primary button. Old primary becomes secondary.
-                digitiser.secondaryButton = digitiser.primaryButton;
-                digitiser.primaryButton = element;
+                    break;
+                case kHIDUsage_Button_3:
+                    digitiser.tertiaryButton = element;
+                    break;
+                default:
+                    break;
             }
         }
     }
@@ -600,6 +626,14 @@ IOReturn VoodooI2CMultitouchHIDEventDriver::parseElements() {
                 wrapper->transducers->setObject(transducer);
                 transducer->release();
                 digitiser.transducers->setObject(transducer);
+            }
+
+            VoodooI2CDigitiserTransducer* first = OSDynamicCast(VoodooI2CDigitiserTransducer, wrapper->transducers->getObject(0));
+            OSArray* first_elements = first && first->collection ? first->collection->getChildElements() : nullptr;
+            for (int j = 0; first_elements && j < first_elements->getCount(); j++) {
+                IOHIDElement* element = OSDynamicCast(IOHIDElement, first_elements->getObject(j));
+                if (element && element->conformsTo(kHIDPage_Digitizer, kHIDUsage_Dig_ContactIdentifier))
+                    wrapper->first_identifier = element;
             }
             
             wrapper->release();
@@ -708,7 +742,6 @@ bool VoodooI2CMultitouchHIDEventDriver::start(IOService* provider) {
     if (quietTimeAfterTyping != nullptr)
         max_after_typing = quietTimeAfterTyping->unsigned64BitValue() * 1000000;
 
-    setProperty("VoodooI2CServices Supported", kOSBooleanTrue);
 
     return true;
 }
@@ -892,4 +925,16 @@ bool VoodooI2CMultitouchHIDEventDriver::notificationHIDAttachedHandler(void * re
                             newService, notifier);
 
     return true;
+}
+
+inline void VoodooI2CMultitouchHIDEventDriver::setButtonStateForUsage(VoodooI2CDigitiserTransducer* transducer, UInt32 usage, UInt32 value, AbsoluteTime timestamp) {
+    if (usage == kHIDUsage_Button_1) {
+        // Button 1 is the button integrated with the digitizer (the clickpad itself)
+        setButtonState(&transducer->physical_button, 0, value, timestamp);
+    } else if (usage <= kHIDUsage_Button_3) {
+        // Button 2/3 are external buttons, shifted down by one so the value can be sent
+        // through the trackpoint device as plain mouse buttons
+        transducer->has_secondary_button = true;
+        setButtonState(&digitiser.external_buttons, usage - kHIDUsage_Button_2, value, timestamp);
+    }
 }

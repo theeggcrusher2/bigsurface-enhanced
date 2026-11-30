@@ -17,7 +17,8 @@ enum MT2FingerType {
     kMT2FingerTypeMiddleFinger,
     kMT2FingerTypeRingFinger,
     kMT2FingerTypeLittleFinger,
-    kMT2FingerTypeCount
+    kMT2FingerTypePalm,
+    kMT2FingerTypeCount = kMT2FingerTypePalm
 };
 
 enum VoodooInputTransducerType {
@@ -30,7 +31,6 @@ struct TouchCoordinates {
     UInt32 y;
     UInt8 pressure;
     UInt8 width;
-    UInt8 height;
 };
 
 struct VoodooInputTransducer {

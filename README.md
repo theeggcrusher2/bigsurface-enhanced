@@ -40,7 +40,7 @@ The Surface Aggregator Module (SAM) is reached through an Intel LPSS UART. Check
 | Tiger Lake | `a0a8` `a0a9` `a0c7` `a0da`–`a0dd`, TGL-H `43a7`–`43a9` `43da` | Surface Laptop 4 (Intel), Pro 7+, Pro 8, Laptop Go 2, Laptop Studio |
 | Alder Lake / Raptor Lake | `51a8` `51a9` `51c7`, `54a8` `54a9` `54c7`, `7aa8` `7aa9` `7adc` `7afe`, `7a28` `7a29` `7a5c` `7a7e` | Surface Laptop 5, Pro 9, Laptop Go 3, Laptop Studio 2 |
 | Meteor Lake | `7e25` `7e26` `7e52` | Surface Laptop 6, Pro 10 |
-| Lunar Lake | `a825` `a826` `a852` | Surface Pro 11 (Intel), untested; no GPIO driver yet, so no buttons or SAM wake-up |
+| Lunar Lake | `a825` `a826` `a852` | Surface Pro 11 (Intel), untested; no GPIO driver yet, so no buttons |
 
 Cannon Lake and Comet Lake UARTs are matched as well. The UART input clock (120 MHz up to Ice Lake, 100 MHz from Tiger Lake on)
 is set per platform and the clock divider is computed from the baud rate in the ACPI `UartSerialBusV2` descriptor. When a
@@ -66,17 +66,25 @@ The Surface Laptop 3/4 15" with AMD CPUs are not supported, their SAM is connect
 - Battery status--Surface Serial Hub
   > UART driver as well as MS's SAM module driver are implemented. 
   > The battery trip point is armed at the design warning capacity, so SAM reports a low battery in time.
+  > Like Linux, the battery information is read again when SAM reports a change, and a battery that does not report its
+  > last full capacity uses the design capacity instead.
   > **TODO**: support dual batteries for SB3.
 - Performance mode
-  > Set with `PerformanceMode` in the `Surface Battery` personality (default 0x01), or at runtime with
-  > `ioio -s SurfaceBatteryDriver PerformanceMode 3`. The last value set is restored after waking up.
+  > Not changed unless you ask for it: SAM keeps the profile it has (Windows' last setting). Set it at runtime with
+  > `ioio -s SurfaceBatteryDriver PerformanceMode 3`, or add `PerformanceMode` to the `Surface Battery` personality.
+  > The last value set is restored after waking up.
   > On models with a SAM controlled fan (Surface Laptop 5/6, Pro 9 and later) the matching fan profile is set as well,
   > like Linux `surface_platform_profile` does.
 - Fan speed and thermal sensors (Surface Laptop 5/6, Pro 9 and later)
   > The fan speed is published as SMC key `F0Ac` (visible in tools like Stats/iStat) and as `Fan Speed (RPM)` on
   > `SurfaceBatteryDriver`. The SAM thermal sensors are listed in `Temperatures (0.1 C)` on the same object.
-- Surface Laptop 3/4/5/6 keyboard & touchpad
-  > Works on the Laptop 3, all keys and gestures are recognised properly. Laptop 4, 5 and 6 use the same SAM HID devices.
+- Keyboard & touchpad through SAM (Surface Laptop 3–6, Laptop Studio, Book 3, Pro 8 and later)
+  > Works on the Laptop 3 and 5, all keys and gestures are recognised properly. The other models use the same SAM HID
+  > devices (the Laptop Studio at target 1, see `SAMFeatures`). The touchpad reports palms (the confidence bit) and its
+  > buttons by usage, like upstream VoodooI2CHID. The Laptop Studio 2 touchpad is not connected to SAM.
+  > 
+  > On the Pro 8 and later the Type Cover has to be attached when the system starts, detaching and re-attaching it is not
+  > handled yet (Linux does it with the KIP hub).
   > 
   > Known issue: neither keyboard nor touchpad can wake up the system.
 - Touch Screen & Stylus Yes, this also works :)
@@ -107,8 +115,8 @@ These properties can be changed in the IOKit personalities of `BigSurface.kext/C
 
 | Personality | Property | Default | Meaning |
 |---|---|---|---|
-| Surface Battery | `PerformanceMode` | 1 | Platform profile, see above |
-| Surface Serial Hub | `SAMFeatures` | (detected) | Override the optional SAM functions of unknown models, a sum of: `0x01` battery, `0x02` performance mode, `0x04` fan profile, `0x08` fan speed, `0x10` thermal sensors, `0x20` legacy keyboard (Laptop 1/2). A Laptop 5 is `0x1F` |
+| Surface Battery | `PerformanceMode` | (unset) | Platform profile, see above. Unset leaves SAM's profile alone |
+| Surface Serial Hub | `SAMFeatures` | (detected) | Override the optional SAM functions of unknown models, a sum of: `0x01` battery, `0x02` performance mode, `0x04` fan profile, `0x08` fan speed, `0x10` thermal sensors, `0x20` legacy keyboard (Laptop 1/2), `0x40` HID keyboard, `0x80` HID touchpad, `0x100` HID devices at target 1 (Laptop Studio). A Laptop 5 is `0xDF`. Unknown models get `0xC3` |
 
 In `VoodooSerial.kext/Contents/Info.plist`, `UARTPolling` (boolean) on the UART personality makes the UART polled instead of
 interrupt driven, see VoodooSerial's README.
@@ -147,18 +155,38 @@ Laptop Studio) and `_L57` (Laptop 1/2). If lid wake does not work, point the `_P
 - I2C controller code synced with upstream VoodooI2C (timings derived from the platform clock like Linux, FIFO depth read from
   the controller, interrupt fixes), VoodooGPIO synced with upstream (Tiger/Alder Lake tables, Intel/AMD split) plus Meteor Lake
 - Surface Serial Hub rewritten around the Linux packet layer: length based frame parsing, one sequenced packet in flight,
-  retransmission detection, timeouts and retries like Linux, event registrations restored after wake, and fixes for a
-  use-after-free, a buffer overflow and several races between requests and responses
+  retransmission detection, event registrations restored after wake, and fixes for a use-after-free, a buffer overflow and
+  several races between requests and responses
+- Surface Serial Hub timing like Linux: 1 s acknowledgement timeout with 3 tries, 3 s response timeout, at most 3 requests
+  waiting for a response, and requests that time out are sent again. Frames addressed to another target are ignored
+- SAM's D0 exit/entry around sleep are only sent where the firmware asks for them (`_DSM` function 8, like Linux); the
+  Laptop 5 does not
+- Keyboard and touchpad events are registered unsequenced and at the device's target id, like Linux `surface_hid`. The
+  model table says which models have a SAM keyboard/touchpad (Laptop 3–6, Laptop Studio 1/2, Book 3, Pro 8 and later), so
+  the HID nub is no longer published on models without one, and a missing touchpad no longer stops the keyboard
 - Battery: no more kernel panic when the driver stops, battery trip point, leak fixes; performance mode is validated, kept
   across sleep and also sets the fan profile where needed; fan speed and thermal sensors on Surface Laptop 5/6
+- Battery like Linux `surface_battery`: replies are length checked, the battery information is read again on SAM's
+  change event, the design capacity stands in for an unknown full capacity, unknown values are no longer converted as
+  numbers, and a single failed status request is retried after 5 s instead of replacing the battery with a fake full
+  one for good. Thermal sensors SAM lists but cannot read (the Laptop 5's virtual sensors) are left out
+- The performance mode is no longer forced to "Recommended" at start-up, SAM keeps its profile unless one is set
 - Keyboard/touchpad reports are queued instead of overwriting each other when several arrive at once, and keep the time
   they arrived at, so a burst does not make the pointer or scroll speed jump
 - The UART is interrupt driven. Where the interrupt does not work it falls back to polling every 1 ms instead of 5 ms;
   the slow poll dropped SAM frames during multi-finger touchpad gestures
-- No timed waits at start-up: the serial hub starts SAM when the UART it needs is published and adds the wake interrupt
-  when the GPIO controller is, instead of polling for them, and publishes the battery and keyboard/touchpad devices as
-  soon as SAM answers (it waited 20 s)
+- No timed waits at start-up: the serial hub starts SAM when the UART it needs is published instead of polling for it,
+  and publishes the battery and keyboard/touchpad devices as soon as SAM answers (it waited 20 s). The SAM GPIO interrupt
+  is no longer used, its handler only logged
 - Touchpads that do not report their maximum contact count get 5 contacts instead of none
+- VoodooInput updated to 1.1.7. Touchpad code synced with upstream VoodooI2CHID: palms (confidence bit) are passed on
+  instead of moving the pointer, buttons are mapped by usage (a third button is no longer ignored), the Precision Touchpad
+  Surface/Button switches are turned on, multi-report frames keep the right contact ids, and the native force touch engine
+  is upstream's
+- Type Cover: key reports no longer go through the touch path (each key press re-sent the last touch frame), and the
+  keyboard element list is released when the driver stops
+- HID feature reports are bounded and errors are passed back to IOHIDFamily instead of being reported as success; the
+  report descriptor is read once instead of being retried for 20 s
 - `ACPI/SSDT-SURFACE-LAPTOP5`: the Surface devices the Laptop 5 firmware hides from macOS
 - The dependency submodules are now part of this repository (`Dependencies/`), only MacKernelSDK is still a submodule
 

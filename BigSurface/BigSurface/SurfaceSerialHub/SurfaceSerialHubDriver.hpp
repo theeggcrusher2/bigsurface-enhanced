@@ -12,13 +12,12 @@
 #include <IOKit/acpi/IOACPIPlatformDevice.h>
 #include <IOKit/IOLocks.h>
 
-#include "../../../Dependencies/VoodooGPIO/VoodooGPIO/VoodooGPIO.hpp"
 #include "../../../Dependencies/VoodooSerial/VoodooSerial/VoodooUART/VoodooUARTController.hpp"
 #include "SerialProtocol.h"
 
 enum SurfaceSerialEventRegistryType {
     SurfaceSerialEventHostManagedV1 = 0,    // SAM registry (TC 0x01, TID 0x01)
-    SurfaceSerialEventHostManagedV2,        // REG registry (TC 0x21, TID 0x02)
+    SurfaceSerialEventHostManagedV2,        // REG registry (TC 0x21, TID of the device, default 0x02)
     SurfaceSerialEventHubManaged,           // KIP registry (TC 0x0e, TID 0x02)
     SurfaceSerialEventTypeCount
 };
@@ -35,6 +34,9 @@ enum SurfaceSAMFeature : UInt32 {
     SurfaceSAMFeatureFanSpeed           = BIT(3),   // FAN rpm readout
     SurfaceSAMFeatureThermalSensors     = BIT(4),   // TMP sensor enumeration
     SurfaceSAMFeatureLegacyKeyboard     = BIT(5),   // KBD subsystem keyboard (Surface Laptop 1/2)
+    SurfaceSAMFeatureHIDKeyboard        = BIT(6),   // HID subsystem keyboard (iid 1)
+    SurfaceSAMFeatureHIDTouchpad        = BIT(7),   // HID subsystem touchpad (iid 3)
+    SurfaceSAMFeatureHIDTarget1         = BIT(8),   // HID devices at TID 1 instead of 2 (Laptop Studio)
 };
 
 #define SSH_REQID_MIN           (SSH_TC_COUNT + 1)  // request ids below are reserved for events
@@ -42,14 +44,16 @@ enum SurfaceSAMFeature : UInt32 {
 #define SSH_SEQ_INVALID         0xffff
 #define SSH_MAX_RESTORED_EVENTS 32
 
-#define SSH_RX_FIFO_SIZE        4096                // bytes buffered between UART and parser
+#define SSH_RX_FIFO_SIZE        16384               // bytes buffered between UART and parser
 #define SSH_RX_BUF_SIZE         2048                // largest message the parser accepts
 
-#define SSH_ACK_TIMEOUT         250                 // ms until an un-ACKed packet is resent
+// Timeouts and limits of Linux' ssh_packet_layer.c and ssh_request_layer.c
+#define SSH_ACK_TIMEOUT         1000                // ms until an un-ACKed packet is resent
 #define SSH_MAX_PACKET_TRIES    3
-#define SSH_PACKET_TIMEOUT      3000                // ms a request may wait in the queue and for its ACK
-#define SSH_RESPONSE_TIMEOUT    1000                // ms after the ACK until a request without response fails
+#define SSH_RESPONSE_TIMEOUT    3000                // ms after the ACK until a request without response fails
+#define SSH_MAX_PENDING         3                   // requests waiting for a response at a time
 #define SSH_REQUEST_TRIES       3                   // attempts for a request that timed out
+#define SSH_PACKET_TIMEOUT      ((SSH_MAX_PACKET_TRIES + 2) * SSH_ACK_TIMEOUT)  // backstop for queue + ACK
 
 class EXPORT SurfaceSerialHubClient : public IOService {
     OSDeclareAbstractStructors(SurfaceSerialHubClient);
@@ -83,7 +87,13 @@ public:
      */
     IOReturn getResponse(UInt8 tc, UInt8 tid, UInt8 iid, UInt8 cid, UInt8 *payload, UInt16 payload_len, bool seq, UInt8 *buffer, UInt16 buffer_len, UInt16 *received_len = nullptr);
 
-    IOReturn registerEvent(SurfaceSerialHubClient *client, SurfaceSerialEventRegistryType type, UInt8 tc, UInt8 iid);
+    /*
+     * Enable the events of a target category/instance and deliver them to client.
+     * sequenced: SAM sends them as sequenced frames that we ACK (Linux uses this for the
+     * battery and hubs, not for HID input). reg_tid: target id of the REG registry, 0 for
+     * the default.
+     */
+    IOReturn registerEvent(SurfaceSerialHubClient *client, SurfaceSerialEventRegistryType type, UInt8 tc, UInt8 iid, bool sequenced = true, UInt8 reg_tid = 0);
 
     void unregisterEvent(SurfaceSerialHubClient *client, SurfaceSerialEventRegistryType type, UInt8 tc, UInt8 iid);
 
@@ -91,6 +101,9 @@ public:
 
     /* Whether the model was found in the model table, i.e. its features are known */
     bool isKnownModel() const { return known_model; }
+
+    /* Target id of the SAM HID devices */
+    UInt8 hidTargetID() const { return hasFeature(SurfaceSAMFeatureHIDTarget1) ? SSH_TID_PRIMARY : SSH_TID_SECONDARY; }
 
     bool init(OSDictionary* properties) override;
 
@@ -103,16 +116,6 @@ public:
     void free() override;
 
     IOReturn setPowerState(unsigned long whichState, IOService *whatDevice) override;
-
-    IOReturn enableInterrupt(int source) override;
-
-    IOReturn disableInterrupt(int source) override;
-
-    IOReturn getInterruptType(int source, int *interruptType) override;
-
-    IOReturn registerInterrupt(int source, OSObject *target, IOInterruptAction handler, void *refcon) override;
-
-    IOReturn unregisterInterrupt(int source) override;
 
 private:
     class CircleIDCounter {
@@ -152,7 +155,8 @@ private:
         UInt8*  payload;
         UInt16  payload_len;
         bool    seq;
-        bool    wait;
+        bool    wait;       // wait for the response
+        bool    ack;        // without response: wait until the packet was ACKed
         bool    force;      // allowed while asleep (D0 entry/exit notifications)
         UInt8*  buffer;
         UInt16  buffer_len;
@@ -178,6 +182,8 @@ private:
         SurfaceSerialEventRegistryType type;
         UInt8 tc;
         UInt8 iid;
+        UInt8 reg_tid;
+        bool sequenced;
     };
 
     struct EventHandler {
@@ -185,6 +191,8 @@ private:
         SurfaceSerialEventRegistryType type;
         UInt8 tc;
         UInt8 target_iid;
+        UInt8 reg_tid;
+        bool sequenced;
         SurfaceSerialHubClient *client;
     };
 
@@ -194,20 +202,20 @@ private:
     IOTimerEventSource*     restore_timer {nullptr};
     IOTimerEventSource*     bringup_timer {nullptr};
     IONotifier*             uart_notifier {nullptr};
-    IONotifier*             gpio_notifier {nullptr};
     IOInterruptEventSource* uart_interrupt {nullptr};
-    IOInterruptEventSource* gpio_interrupt {nullptr};
     IOACPIPlatformDevice*   acpi_device {nullptr};
     VoodooUARTController*   uart_controller {nullptr};
-    VoodooGPIO*             gpio_controller {nullptr};
     SurfaceBatteryNub*      battery_nub {nullptr};
     SurfaceHIDNub*          hid_nub {nullptr};
 
     bool            awake {true};       // changed under rx_fifo_lock
     bool            bringing_up {false};
+    bool            restoring {false};
     bool            sam_up {false};
     bool            pm_ready {false};
     bool            stopping {false};
+    bool            d3_closes_handle {false};   // _DSM: send D0 exit/entry notifications
+    UInt8           pending_requests {0};       // requests in waiting_list
     UInt32          features {0};
     bool            known_model {false};
 
@@ -240,9 +248,6 @@ private:
     UInt8   parity {0};
     bool    flow_control {false};
     char    uart_resource_source[64];
-    bool    has_gpio {false};
-    UInt16  gpio_pin {0};
-    UInt16  gpio_irq {0};
 
     void bufferReceived(VoodooUARTController *sender, UInt8 *buffer, UInt16 length);
 
@@ -274,7 +279,7 @@ private:
 
     IOReturn unregisterHandlerGated(EventHandler *key, EventHandler **removed, bool *still_used);
 
-    IOReturn sendEventCommand(SurfaceSerialEventRegistryType type, UInt8 tc, UInt8 iid, bool enable);
+    IOReturn sendEventCommand(SurfaceSerialEventRegistryType type, UInt8 reg_tid, UInt8 tc, UInt8 iid, bool sequenced, bool enable);
 
     void restoreEvents(IOTimerEventSource *sender);
 
@@ -290,19 +295,17 @@ private:
 
     bool uartPublished(void *refCon, IOService *service, IONotifier *notifier);
 
-    bool gpioPublished(void *refCon, IOService *service, IONotifier *notifier);
-
     IOReturn setUARTGated(VoodooUARTController *uart);
-
-    IOReturn setGPIOGated(VoodooGPIO *gpio);
-
-    void setupGPIOInterrupt();
 
     void bringUp(IOTimerEventSource *sender);
 
-    void gpioWakeUp(IOInterruptEventSource *sender, int count);
-
     IOReturn getDeviceResources();
+
+    void loadCapabilities();
+
+    void releasePending();
+
+    IOReturn waitForRequestSlot(Request *rq);
 
     void detectFeatures();
 

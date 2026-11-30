@@ -82,9 +82,14 @@ public:
     
     IOReturn getReportDescriptor(SurfaceHIDDeviceType device, UInt8 *buffer, UInt16 len);
     
+    /* Feature report; a shorter response leaves the rest of buffer untouched */
     IOReturn getHIDRawReport(SurfaceHIDDeviceType device, UInt8 report_id, UInt8 *buffer, UInt16 len);
     
-    void setHIDRawReport(SurfaceHIDDeviceType device, UInt8 report_id, bool feature, UInt8 *buffer, UInt16 len);
+    /* Feature or output report, buffer[0] is overwritten with report_id */
+    IOReturn setHIDRawReport(SurfaceHIDDeviceType device, UInt8 report_id, bool feature, UInt8 *buffer, UInt16 len);
+
+    /* Whether this model has a SAM touchpad and its events could be enabled */
+    bool hasTouchpad() const { return touchpad; }
     
 private:
     SurfaceSerialHubDriver* ssh {nullptr};
@@ -92,6 +97,8 @@ private:
     EventHandler            handler {nullptr};
 
     bool    legacy {true};
+    bool    touchpad {false};
+    UInt8   tid {SSH_TID_SECONDARY};    // target id of the HID devices
 
     IOReturn getDescriptorData(SurfaceHIDDeviceType device, SurfaceHIDDescriptorEntryType entry, UInt8 *buffer, UInt16 buffer_len);
     

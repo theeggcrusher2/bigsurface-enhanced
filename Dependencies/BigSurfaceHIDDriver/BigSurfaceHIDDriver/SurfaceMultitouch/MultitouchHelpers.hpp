@@ -14,6 +14,7 @@
 
 typedef struct {
     UInt8 contact_count;
+    UInt16 external_buttons;    // button 2/3 of the digitiser, sent through the trackpoint device
     OSArray* transducers;
 } VoodooI2CMultitouchEvent;
 

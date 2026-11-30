@@ -50,8 +50,12 @@ class EXPORT VoodooI2CMultitouchHIDEventDriver : public IOHIDEventService {
         
         IOHIDElement*      contact_count = NULL;
         IOHIDElement*      input_mode = NULL;
-        IOHIDElement*      primaryButton = NULL;
+        IOHIDElement*      surface_switch = NULL;   // PTP function switch report
+        IOHIDElement*      button_switch = NULL;
+        IOHIDElement*      primaryButton = NULL;    // button usage 1 (the clickpad), 2 and 3 (external)
         IOHIDElement*      secondaryButton = NULL;
+        IOHIDElement*      tertiaryButton = NULL;
+        DigitiserTransducerButtonState external_buttons;
         
         // collection level elements
         
@@ -186,6 +190,9 @@ class EXPORT VoodooI2CMultitouchHIDEventDriver : public IOHIDEventService {
      */
 
     static inline void setButtonState(DigitiserTransducerButtonState* state, UInt32 bit, UInt32 value, AbsoluteTime timestamp);
+
+    /* Button 1 belongs to the digitiser surface, buttons 2/3 are external (upstream VoodooI2CHID 16f765d) */
+    inline void setButtonStateForUsage(VoodooI2CDigitiserTransducer* transducer, UInt32 usage, UInt32 value, AbsoluteTime timestamp);
 
     /* Publishes some miscellaneous properties to the IOService plane
      */

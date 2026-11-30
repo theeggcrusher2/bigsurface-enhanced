@@ -53,6 +53,7 @@
 
 #define SSH_TC_COUNT            0x26
 
+#define SSH_TID_HOST            0x00
 #define SSH_TID_PRIMARY         0x01
 #define SSH_TID_SECONDARY       0x02
 
@@ -66,11 +67,11 @@
 #define SSH_CID_SAM_D0_ENTRY        0x34
 /* TC=0x02 */
 #define SSH_CID_BAT_STA             0x01
+#define SSH_BAT_STA_OK              0x0f    /* present, enabled, shown, functioning (Linux SAM_BATTERY_STA_OK) */
+#define SSH_BAT_STA_PRESENT         0x10
 #define SSH_CID_BAT_BIX             0x02
 #define SSH_CID_BAT_BST             0x03
 #define SSH_CID_BAT_BTP             0x04    /* set battery trip point (_BTP) */
-#define SSH_CID_BAT_PMAX            0x0B
-#define SSH_CID_BAT_PSOC            0x0C
 #define SSH_CID_BAT_PSR             0x0D
 #define SSH_EVENT_CID_BAT_BIX       0x15
 #define SSH_EVENT_CID_BAT_BST       0x16
@@ -83,14 +84,8 @@
 #define SSH_CID_TMP_SET_PERF        0x03
 #define SSH_CID_TMP_GET_SENSORS     0x04    /* bitmask of available sensors (Laptop 5+, Pro 9+) */
 #define SSH_CID_TMP_GET_NAME        0x0E    /* sensor name, iid = sensor */
-#define SSH_TEMP_SENSOR_MB1         0x01
-#define SSH_TEMP_SENSOR_MB2         0x02
-#define SSH_TEMP_SENSOR_MB3         0x03
-#define SSH_TEMP_SENSOR_MB4         0x04
+/* Battery temperature sensor of the models without sensor enumeration (Pro 7, Laptop 3, ...) */
 #define SSH_TEMP_SENSOR_BAT         0x05
-#define SSH_TEMP_SENSOR_GPU         0x06
-#define SSH_TEMP_SENSOR_SSD         0x07
-#define SSH_TEMP_SENSOR_SOC         0x08
 /* TC=0x05 */
 #define SSH_CID_FAN_GET_RPM         0x01
 #define SSH_CID_FAN_SET_PROFILE     0x0E

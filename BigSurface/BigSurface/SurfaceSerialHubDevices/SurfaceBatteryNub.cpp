@@ -133,11 +133,22 @@ void SurfaceBatteryNub::eventReceived(UInt8 tc, UInt8 tid, UInt8 iid, UInt8 cid,
 
 IOReturn SurfaceBatteryNub::getBatteryConnection(UInt8 index, bool *connected) {
     UInt32 sta = 0x00;
-    if (ssh->getResponse(SSH_TC_BAT, index, 0x01, SSH_CID_BAT_STA, nullptr, 0, true, reinterpret_cast<UInt8 *>(&sta), sizeof(sta)) != kIOReturnSuccess)
+    UInt16 received = 0;
+    if (ssh->getResponse(SSH_TC_BAT, index, 0x01, SSH_CID_BAT_STA, nullptr, 0, true, reinterpret_cast<UInt8 *>(&sta), sizeof(sta), &received) != kIOReturnSuccess)
         return kIOReturnError;
+    // Like Linux' fixed size requests, a short answer is an error, not "no battery"
+    if (received != sizeof(sta))
+        return kIOReturnUnderrun;
 
-    *connected = (sta & 0x10) ? true : false;
-
+    // Linux does not use a battery device whose status bits do not all report OK
+    if ((sta & SSH_BAT_STA_OK) != SSH_BAT_STA_OK) {
+        if (!sta_warned)
+            LOG("Battery %d does not work properly (STA 0x%x), ignoring it", index, sta);
+        sta_warned = true;
+        *connected = false;
+        return kIOReturnSuccess;
+    }
+    *connected = (sta & SSH_BAT_STA_PRESENT) != 0;
     return kIOReturnSuccess;
 }
 
@@ -202,31 +213,21 @@ OSArray *SurfaceBatteryNub::createBIXArray(const SurfaceBatteryBIX *bix) {
     return array;
 }
 
-IOReturn SurfaceBatteryNub::getBatteryInformation(UInt8 index, OSArray **bix) {
-    SurfaceBatteryBIX raw;
-    IOReturn ret = getBatteryInformation(index, &raw);
-    if (ret != kIOReturnSuccess)
-        return ret;
-
-    *bix = createBIXArray(&raw);
-    if (!(*bix)) {
-        LOG("Could not create the BIX array!");
-        return kIOReturnNoMemory;
-    }
-    return kIOReturnSuccess;
-}
-
 IOReturn SurfaceBatteryNub::getBatteryStatus(UInt8 index, UInt32 *bst, UInt16 *temp) {
-    if (ssh->getResponse(SSH_TC_BAT, index, 0x01, SSH_CID_BAT_BST, nullptr, 0, true, reinterpret_cast<UInt8 *>(bst), BST_LENGTH) != kIOReturnSuccess)
+    UInt16 received = 0;
+    if (ssh->getResponse(SSH_TC_BAT, index, 0x01, SSH_CID_BAT_BST, nullptr, 0, true, reinterpret_cast<UInt8 *>(bst), BST_LENGTH, &received) != kIOReturnSuccess)
         return kIOReturnError;
+    if (received != BST_LENGTH)
+        return kIOReturnUnderrun;
 
-    // Skip the battery sensor if enumeration says it does not exist on this model, or if it
-    // keeps failing: every failed query costs several request timeouts
-    if (temp_sensors && !(temp_sensors & BIT(SSH_TEMP_SENSOR_BAT - 1)))
+    /*
+     * Linux reports no battery temperature. Models with sensor enumeration name their sensors,
+     * use one only if it is called a battery sensor. Older ones used sensor 5. Stop asking if
+     * it keeps failing: every failed query costs several request timeouts.
+     */
+    if (!bat_temp_sensor || bat_temp_failures >= SURFACE_BAT_TEMP_MAX_FAILURES)
         return kIOReturnSuccess;
-    if (bat_temp_failures >= SURFACE_BAT_TEMP_MAX_FAILURES)
-        return kIOReturnSuccess;
-    if (getTemperature(SSH_TEMP_SENSOR_BAT, temp) != kIOReturnSuccess) {
+    if (getTemperature(bat_temp_sensor, temp) != kIOReturnSuccess) {
         if (++bat_temp_failures == SURFACE_BAT_TEMP_MAX_FAILURES)
             LOG("Battery temperature not available, no longer querying it");
     } else
@@ -242,7 +243,11 @@ IOReturn SurfaceBatteryNub::setBatteryTripPoint(UInt8 index, UInt32 capacity) {
 }
 
 IOReturn SurfaceBatteryNub::getAdaptorStatus(UInt32 *psr) {
-    return ssh->getResponse(SSH_TC_BAT, SSH_TID_PRIMARY, 0x01, SSH_CID_BAT_PSR, nullptr, 0, true, reinterpret_cast<UInt8 *>(psr), 4);
+    UInt16 received = 0;
+    IOReturn ret = ssh->getResponse(SSH_TC_BAT, SSH_TID_PRIMARY, 0x01, SSH_CID_BAT_PSR, nullptr, 0, true, reinterpret_cast<UInt8 *>(psr), sizeof(*psr), &received);
+    if (ret != kIOReturnSuccess)
+        return ret;
+    return received == sizeof(*psr) ? kIOReturnSuccess : kIOReturnUnderrun;
 }
 
 IOReturn SurfaceBatteryNub::getPerformanceMode(UInt32 *mode) {
@@ -307,10 +312,22 @@ const char *SurfaceBatteryNub::getTemperatureSensorName(UInt8 sensor) const {
     return temp_sensor_names[sensor - 1];
 }
 
+// strnstr() is not part of the public KPI
+static bool containsBAT(const char *name) {
+    for (; name[0] && name[1] && name[2]; name++) {
+        if (name[0] == 'B' && name[1] == 'A' && name[2] == 'T')
+            return true;
+    }
+    return false;
+}
+
 void SurfaceBatteryNub::probeTemperatureSensors() {
     temp_sensors = 0;
-    if (!ssh->hasFeature(SurfaceSAMFeatureThermalSensors))
+    bat_temp_sensor = 0;
+    if (!ssh->hasFeature(SurfaceSAMFeatureThermalSensors)) {
+        bat_temp_sensor = SSH_TEMP_SENSOR_BAT;
         return;
+    }
 
     UInt16 sensors = 0, received = 0;
     if (ssh->getResponse(SSH_TC_TMP, SSH_TID_PRIMARY, 0, SSH_CID_TMP_GET_SENSORS, nullptr, 0, true, reinterpret_cast<UInt8 *>(&sensors), sizeof(sensors), &received) != kIOReturnSuccess || received < sizeof(sensors)) {
@@ -331,6 +348,15 @@ void SurfaceBatteryNub::probeTemperatureSensors() {
         strlcpy(temp_sensor_names[i], rsp.name, SURFACE_TEMP_SENSOR_NAME_LEN);
         if (!temp_sensor_names[i][0])
             snprintf(temp_sensor_names[i], SURFACE_TEMP_SENSOR_NAME_LEN, "Sensor %d", i + 1);
+        // Some reported sensors never return a value (the virtual VTS ones on the Laptop 5)
+        UInt16 value;
+        if (getTemperature(i + 1, &value) != kIOReturnSuccess) {
+            DBG_LOG("Thermal sensor %d (%s) is not readable, skipping it", i + 1, temp_sensor_names[i]);
+            sensors &= ~BIT(i);
+            continue;
+        }
+        if (!bat_temp_sensor && containsBAT(temp_sensor_names[i]))
+            bat_temp_sensor = i + 1;
         if (names) {
             char key[8];
             snprintf(key, sizeof(key), "%d", i + 1);

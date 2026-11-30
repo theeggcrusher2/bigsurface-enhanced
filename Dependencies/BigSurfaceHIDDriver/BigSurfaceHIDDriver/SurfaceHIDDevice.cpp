@@ -9,6 +9,8 @@
 #include "SurfaceHIDDevice.hpp"
 
 #define super IOHIDDevice
+
+#define SURFACE_HID_MAX_RAW_REPORT_LEN  2048    // largest SAM message, feature reports can exceed input reports
 OSDefineMetaClassAndStructors(SurfaceHIDDevice, IOHIDDevice);
 
 bool SurfaceHIDDevice::attach(IOService* provider) {
@@ -71,46 +73,59 @@ bool SurfaceHIDDevice::handleStart(IOService *provider) {
 }
 
 IOReturn SurfaceHIDDevice::getReport(IOMemoryDescriptor *report, IOHIDReportType reportType, IOOptionBits options) {
-    if (reportType == kIOHIDReportTypeFeature) {
-        UInt8 report_id = options & 0xff;
-        UInt16 buffer_len = report->getLength();
-        UInt8 *buffer = new UInt8[buffer_len];
-        if (api->getRawReport(device, report_id, buffer, buffer_len) != kIOReturnSuccess) {
-            LOG("Get feature report failed");
-            delete[] buffer;
-            return kIOReturnError;
-        }
+    // Like Linux' surface_hid_raw_request(), SAM only serves feature reports on request
+    if (reportType != kIOHIDReportTypeFeature)
+        return kIOReturnUnsupported;
+
+    UInt8 report_id = options & 0xff;
+    UInt16 buffer_len = (UInt16)min(report->getLength(), (IOByteCount)SURFACE_HID_MAX_RAW_REPORT_LEN);
+    if (!buffer_len)
+        return kIOReturnBadArgument;
+    // SAM may answer with fewer bytes than asked for, the rest reads as zero
+    UInt8 *buffer = IONew(UInt8, buffer_len);
+    if (!buffer)
+        return kIOReturnNoMemory;
+    memset(buffer, 0, buffer_len);
+    IOReturn ret = api->getRawReport(device, report_id, buffer, buffer_len);
+    if (ret == kIOReturnSuccess)
         report->writeBytes(0, buffer, buffer_len);
-        delete[] buffer;
-    }
-    return kIOReturnSuccess;
+    else
+        LOG("Get feature report %u failed (%x)", report_id, ret);
+    IODelete(buffer, UInt8, buffer_len);
+    return ret;
 }
 
 IOReturn SurfaceHIDDevice::setReport(IOMemoryDescriptor *report, IOHIDReportType reportType, IOOptionBits options) {
-    if (reportType == kIOHIDReportTypeFeature || reportType == kIOHIDReportTypeOutput) {
-        UInt8 report_id = options & 0xff;
-        UInt16 buffer_len = report->getLength();
-        UInt8 *buffer = new UInt8[buffer_len];
-        report->readBytes(0, buffer, buffer_len);
-        api->setRawReport(device, report_id, reportType == kIOHIDReportTypeFeature, buffer, buffer_len);
-        delete[] buffer;
-    }
-    return kIOReturnSuccess;
+    if (reportType != kIOHIDReportTypeFeature && reportType != kIOHIDReportTypeOutput)
+        return kIOReturnUnsupported;
+
+    UInt8 report_id = options & 0xff;
+    UInt16 buffer_len = (UInt16)min(report->getLength(), (IOByteCount)SURFACE_HID_MAX_RAW_REPORT_LEN);
+    if (!buffer_len)
+        return kIOReturnBadArgument;
+    UInt8 *buffer = IONew(UInt8, buffer_len);
+    if (!buffer)
+        return kIOReturnNoMemory;
+    report->readBytes(0, buffer, buffer_len);
+    IOReturn ret = api->setRawReport(device, report_id, reportType == kIOHIDReportTypeFeature, buffer, buffer_len);
+    if (ret != kIOReturnSuccess)
+        LOG("Set %s report %u failed (%x)", reportType == kIOHIDReportTypeFeature ? "feature" : "output", report_id, ret);
+    IODelete(buffer, UInt8, buffer_len);
+    return ret;
 }
 
 IOReturn SurfaceHIDDevice::newReportDescriptor(IOMemoryDescriptor **reportDescriptor) const {
-    UInt8 *desc = new UInt8[descriptor.report_desc_len];
-    for (int trial = 0; trial < 20; trial++) {
-        if (api->getReportDescriptor(device, desc, descriptor.report_desc_len) == kIOReturnSuccess)
-            goto success;
-        IOSleep(1000);
+    // The serial hub already retries requests that time out
+    IOBufferMemoryDescriptor *desc = IOBufferMemoryDescriptor::withCapacity(descriptor.report_desc_len, kIODirectionNone);
+    if (!desc)
+        return kIOReturnNoMemory;
+    if (api->getReportDescriptor(device, static_cast<UInt8 *>(desc->getBytesNoCopy()), descriptor.report_desc_len) != kIOReturnSuccess) {
+        LOG("Failed to get report descriptor!");
+        desc->release();
+        return kIOReturnError;
     }
-    LOG("Failed to get report descriptor!");
-    delete[] desc;
-    return kIOReturnError;
-success:
-    *reportDescriptor = IOBufferMemoryDescriptor::withBytes(desc, descriptor.report_desc_len, kIODirectionNone);
-    delete[] desc;
+    desc->setLength(descriptor.report_desc_len);
+    *reportDescriptor = desc;
     return kIOReturnSuccess;
 }
 

@@ -33,6 +33,8 @@ class EXPORT SurfaceTypeCoverHIDEventDriver : public VoodooI2CPrecisionTouchpadH
     /* @inherit */
 
     bool handleStart(IOService* provider) override;
+
+    void handleStop(IOService* provider) override;
     
     /* @inherit */
     

@@ -20,12 +20,12 @@ MultitouchReturn VoodooI2CNativeEngine::handleInterruptReport(VoodooI2CMultitouc
     message.contact_count = event.contact_count;
     memset(message.transducers, 0, VOODOO_INPUT_MAX_TRANSDUCERS * sizeof(VoodooInputTransducer));
     
-    VoodooI2CDigitiserTransducer* transducer = (VoodooI2CDigitiserTransducer*) event.transducers->getObject(0);
+    VoodooI2CDigitiserTransducer* firstTransducer = (VoodooI2CDigitiserTransducer*) event.transducers->getObject(0);
 
-    if (!transducer)
+    if (!firstTransducer)
         return MultitouchReturnBreak;
     
-    if (transducer->type == kDigitiserTransducerStylus)
+    if (firstTransducer->type == kDigitiserTransducerStylus)
         stylus_check = 1;
 
     int valid_touch_count = 0;
@@ -47,8 +47,13 @@ MultitouchReturn VoodooI2CNativeEngine::handleInterruptReport(VoodooI2CMultitouc
         if (inputTransducer->isValid) {
             valid_touch_count++;
         }
+        
+        if (!transducer->confidence.value()) {
+            inputTransducer->fingerType = kMT2FingerTypePalm;
+        }
+        
         inputTransducer->isTransducerActive = transducer->tip_switch.value();
-        inputTransducer->isPhysicalButtonDown = transducer->physical_button.value();
+        inputTransducer->isPhysicalButtonDown = (transducer->physical_button.value() & 0x1) != 0;
         
         inputTransducer->currentCoordinates.x = transducer->coordinates.x.value();
         inputTransducer->previousCoordinates.x = transducer->coordinates.x.last.value;
@@ -67,16 +72,17 @@ MultitouchReturn VoodooI2CNativeEngine::handleInterruptReport(VoodooI2CMultitouc
 
         // Force Touch emulation
         // The button state is saved in the first transducer
-        if (((VoodooI2CDigitiserTransducer*) event.transducers->getObject(0))->physical_button.value() && isForceClickEnabled()) {
+        // Disable Force Touch emulation for two-button trackpads
+        if (!firstTransducer->has_secondary_button && firstTransducer->physical_button.value() && isForceClickEnabled()) {
             inputTransducer->supportsPressure = true;
-            inputTransducer->isPhysicalButtonDown = 0x0;
+            inputTransducer->isPhysicalButtonDown = false;
             inputTransducer->currentCoordinates.pressure = 0xff;
             inputTransducer->currentCoordinates.width = 10;
         }
     }
     
     // set the thumb to improve 4F pinch and spread gesture and cross-screen dragging
-    if (valid_touch_count >= 4 || transducer->physical_button.value()) {
+    if (valid_touch_count >= 4 || firstTransducer->physical_button.value()) {
         // simple thumb detection: to find the lowest finger touch in the vertical direction.
         UInt32 y_max = 0;
         int thumb_index = 0;
@@ -92,6 +98,14 @@ MultitouchReturn VoodooI2CNativeEngine::handleInterruptReport(VoodooI2CMultitouc
         
     super::messageClient(kIOMessageVoodooInputMessage, voodooInputInstance, &message, sizeof(VoodooInputEvent));
     
+    if (firstTransducer->has_secondary_button) {
+        RelativePointerEvent buttonEvent;
+        buttonEvent.dx = 0;
+        buttonEvent.dy = 0;
+        buttonEvent.buttons = event.external_buttons;
+        buttonEvent.timestamp = timestamp;
+        super::messageClient(kIOMessageVoodooTrackpointRelativePointer, voodooInputInstance, &buttonEvent, sizeof(buttonEvent));
+    }
     return MultitouchReturnBreak;
 }
 
@@ -104,8 +118,8 @@ bool VoodooI2CNativeEngine::start(IOService* provider) {
     if (!parentProvider) {
         return false;
     }
-
-    voodooInputInstance = NULL;
+    
+    voodooInputInstance = nullptr;
     
     setProperty(VOODOO_INPUT_LOGICAL_MAX_X_KEY, parentProvider->logical_max_x, 32);
     setProperty(VOODOO_INPUT_LOGICAL_MAX_Y_KEY, parentProvider->logical_max_y, 32);
@@ -122,7 +136,7 @@ bool VoodooI2CNativeEngine::start(IOService* provider) {
 
 bool VoodooI2CNativeEngine::isForceClickEnabled() {
     AbsoluteTime now_abs;
-    UInt64 diff_ns;
+    uint64_t diff_ns;
     clock_get_uptime(&now_abs);
     absolutetime_to_nanoseconds(now_abs - lastForceClickPropertyUpdateTime, &diff_ns);
 
@@ -130,7 +144,7 @@ bool VoodooI2CNativeEngine::isForceClickEnabled() {
         lastForceClickPropertyUpdateTime = now_abs;
         return lastIsForceClickEnabled;
     }
-
+    
     // Blocking reading here takes about 10 microseconds
     OSDictionary* dict = OSDynamicCast(OSDictionary, this->getProperty("MultitouchPreferences", gIOServicePlane, kIORegistryIterateRecursively));
     if (!dict) {
@@ -138,12 +152,30 @@ bool VoodooI2CNativeEngine::isForceClickEnabled() {
     }
     if (OSCollectionIterator* i = OSCollectionIterator::withCollection(dict)) {
         while (OSSymbol* key = OSDynamicCast(OSSymbol, i->getNextObject())) {
+            // If tap to click (property "Clicking") is disabled,
+            // then we should forbid force clicking,
+            // because it makes impossible to perform a non-force click
+            if (key->isEqualTo("Clicking")) {
+                OSBoolean *boolValue;
+                OSNumber *numValue;
+                if ((boolValue = OSDynamicCast(OSBoolean, dict->getObject(key))) != nullptr) {
+                    if (!boolValue->getValue()) {
+                        lastIsForceClickEnabled = false;
+                        break;
+                    }
+                }
+                // is it needed? in default properties it's number, not boolean
+                else if ((numValue = OSDynamicCast(OSNumber, dict->getObject(key))) != nullptr && !numValue->unsigned64BitValue()) {
+                    lastIsForceClickEnabled = false;
+                    break;
+                }
+            }
             // System -> Preferences -> Trackpad -> Force Click and haptic feedback
             // ForceSuppressed
             if (key->isEqualTo("ForceSuppressed")) {
                 OSBoolean* value = OSDynamicCast(OSBoolean, dict->getObject(key));
 
-                if (value != NULL) {
+                if (value != nullptr) {
                     lastIsForceClickEnabled = !value->getValue();
                 }
             }
@@ -177,7 +209,7 @@ bool VoodooI2CNativeEngine::handleOpen(IOService *forClient, IOOptionBits option
 }
 
 bool VoodooI2CNativeEngine::handleIsOpen(const IOService *forClient) const {
-    return voodooInputInstance != NULL && forClient == voodooInputInstance;
+    return voodooInputInstance != nullptr && forClient == voodooInputInstance;
 }
 
 void VoodooI2CNativeEngine::handleClose(IOService *forClient, IOOptionBits options) {

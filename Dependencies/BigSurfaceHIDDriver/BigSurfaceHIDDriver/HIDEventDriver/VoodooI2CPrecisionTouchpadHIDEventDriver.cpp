@@ -20,6 +20,20 @@ void VoodooI2CPrecisionTouchpadHIDEventDriver::enterPrecisionTouchpadMode() {
     //digitiser.input_mode->setValue(INPUT_MODE_TOUCHPAD);
     digitiser.input_mode->setDataValue(value);
     OSSafeReleaseNULL(value);
+
+    // Some touchpads power up with surface and button reporting off and stay silent in PTP
+    // mode until the host turns them on, like Windows and Linux do (upstream VoodooI2CHID 476c90a)
+    UInt8 on[] = { 1 };
+    if (digitiser.surface_switch) {
+        value = OSData::withBytes(on, sizeof(on));
+        digitiser.surface_switch->setDataValue(value);
+        OSSafeReleaseNULL(value);
+    }
+    if (digitiser.button_switch) {
+        value = OSData::withBytes(on, sizeof(on));
+        digitiser.button_switch->setDataValue(value);
+        OSSafeReleaseNULL(value);
+    }
     ready = true;
 }
 

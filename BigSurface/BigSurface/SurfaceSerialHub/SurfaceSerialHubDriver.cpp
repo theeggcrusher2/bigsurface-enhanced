@@ -33,6 +33,8 @@ static const SurfaceSerialEventRegistryConfig event_conf[] = {
 #define SAM_PERF            SurfaceSAMFeaturePerformanceMode
 #define SAM_BAT             (SurfaceSAMFeatureBattery | SAM_PERF)
 #define SAM_BAT_FAN         (SAM_BAT | SurfaceSAMFeatureFanProfile | SurfaceSAMFeatureFanSpeed | SurfaceSAMFeatureThermalSensors)
+#define SAM_HID             (SurfaceSAMFeatureHIDKeyboard | SurfaceSAMFeatureHIDTouchpad)
+#define SAM_HID_TID1        SurfaceSAMFeatureHIDTarget1
 
 struct SurfaceModelConfig {
     const char *hub_id;     // _HID of the SSAM platform hub
@@ -40,7 +42,11 @@ struct SurfaceModelConfig {
     UInt32 features;
 };
 
-/* See Linux drivers/platform/surface/surface_aggregator_registry.c */
+/*
+ * See Linux drivers/platform/surface/surface_aggregator_registry.c. The Pro 8 and later type
+ * cover (KIP hub) and the Book 3 base keyboard (BAS hub) are the same HID devices; models
+ * without SAM HID have their keyboard and touchpad on USB or I2C.
+ */
 static const SurfaceModelConfig surface_models[] = {
     {"MSHW0081", "Surface Pro 4/5/6",               SAM_PERF},
     {"MSHW0111", "Surface Pro 6",                   SAM_PERF},
@@ -49,21 +55,21 @@ static const SurfaceModelConfig surface_models[] = {
     {"MSHW0112", "Surface Laptop 2",                SAM_PERF | SurfaceSAMFeatureLegacyKeyboard},
     {"MSHW0116", "Surface Pro 7",                   SAM_BAT},
     {"MSHW0119", "Surface Pro 7+",                  SAM_BAT},
-    {"MSHW0263", "Surface Pro 8",                   SAM_BAT},
-    {"MSHW0343", "Surface Pro 9",                   SAM_BAT_FAN},
-    {"MSHW0510", "Surface Pro 10",                  SAM_BAT_FAN},
-    {"MSHW0583", "Surface Pro 11",                  SAM_BAT_FAN},
-    {"MSHW0117", "Surface Book 3",                  SAM_BAT},
-    {"MSHW0114", "Surface Laptop 3 (13\", Intel)",  SAM_BAT},
-    {"MSHW0110", "Surface Laptop 3/4 (15\", AMD)",  SAM_BAT},
-    {"MSHW0250", "Surface Laptop 4 (13\", Intel)",  SAM_BAT},
-    {"MSHW0350", "Surface Laptop 5",                SAM_BAT_FAN},
-    {"MSHW0530", "Surface Laptop 6",                SAM_BAT_FAN},
+    {"MSHW0263", "Surface Pro 8",                   SAM_BAT | SAM_HID},
+    {"MSHW0343", "Surface Pro 9",                   SAM_BAT_FAN | SAM_HID},
+    {"MSHW0510", "Surface Pro 10",                  SAM_BAT_FAN | SAM_HID},
+    {"MSHW0583", "Surface Pro 11",                  SAM_BAT_FAN | SAM_HID},
+    {"MSHW0117", "Surface Book 3",                  SAM_BAT | SAM_HID},
+    {"MSHW0114", "Surface Laptop 3 (13\", Intel)",  SAM_BAT | SAM_HID},
+    {"MSHW0110", "Surface Laptop 3/4 (15\", AMD)",  SAM_BAT | SAM_HID},
+    {"MSHW0250", "Surface Laptop 4 (13\", Intel)",  SAM_BAT | SAM_HID},
+    {"MSHW0350", "Surface Laptop 5",                SAM_BAT_FAN | SAM_HID},
+    {"MSHW0530", "Surface Laptop 6",                SAM_BAT_FAN | SAM_HID},
     {"MSHW0118", "Surface Laptop Go",               SAM_BAT},
     {"MSHW0290", "Surface Laptop Go 2",             SAM_BAT},
     {"MSHW0440", "Surface Laptop Go 3",             SAM_BAT},
-    {"MSHW0123", "Surface Laptop Studio",           SAM_BAT},
-    {"MSHW0360", "Surface Laptop Studio 2",         SAM_BAT_FAN},
+    {"MSHW0123", "Surface Laptop Studio",           SAM_BAT | SAM_HID | SAM_HID_TID1},
+    {"MSHW0360", "Surface Laptop Studio 2",         SAM_BAT_FAN | SurfaceSAMFeatureHIDKeyboard | SAM_HID_TID1},
 };
 
 OSDefineMetaClassAndAbstractStructors(SurfaceSerialHubClient, IOService);
@@ -279,6 +285,12 @@ void SurfaceSerialHubDriver::processCommand(UInt8 frame_type, UInt8 *payload, UI
     UInt8 *rx_data = command->data;
     UInt16 rx_data_len = length - sizeof(SurfaceSerialCommand);
 
+    // Like Linux' ssh_rtl_rx_command(), only commands addressed to the host are ours
+    if (command->target_id_out != SSH_TID_HOST) {
+        DBG_LOG("Dropping command for tid %x (tc %x, cid %x)", command->target_id_out, command->target_category, command->command_id);
+        return;
+    }
+
     if (command->request_id >= SSH_REQID_MIN) {     // a response
         WaitingRequest *req;
         qe_foreach_element_safe(req, &waiting_list, entry) {
@@ -289,6 +301,7 @@ void SurfaceSerialHubDriver::processCommand(UInt8 frame_type, UInt8 *payload, UI
                 req->completed = true;
                 remqueue(&req->entry);
                 req->queued = false;
+                releasePending();
                 command_gate->commandWakeup(req);
                 return;
             }
@@ -300,16 +313,10 @@ void SurfaceSerialHubDriver::processCommand(UInt8 frame_type, UInt8 *payload, UI
     // an event, its request id is the target category it was enabled with
     bool handled = false;
     EventHandler *h;
-    qe_foreach_element(h, &event_handler_lists[0], entry) {     // debug handler for all events
-        h->client->eventReceived(command->target_category, command->target_id_in, command->instance_id, command->command_id, rx_data, rx_data_len);
-        handled = true;
-    }
-    if (command->request_id != 0) {
-        qe_foreach_element(h, &event_handler_lists[command->request_id], entry) {
-            if (h->target_iid == 0 || h->target_iid == command->instance_id) {
-                h->client->eventReceived(command->target_category, command->target_id_in, command->instance_id, command->command_id, rx_data, rx_data_len);
-                handled = true;
-            }
+    qe_foreach_element(h, &event_handler_lists[command->request_id], entry) {
+        if (h->target_iid == 0 || h->target_iid == command->instance_id) {
+            h->client->eventReceived(command->target_category, command->target_id_in, command->instance_id, command->command_id, rx_data, rx_data_len);
+            handled = true;
         }
     }
     if (!handled)
@@ -341,9 +348,13 @@ UInt16 SurfaceSerialHubDriver::sendCommand(UInt8 tc, UInt8 tid, UInt8 iid, UInt8
     rq.payload_len = payload_len;
     rq.seq = seq;
     rq.wait = false;
+    rq.ack = seq;   // like Linux, a request without response is done once SAM ACKed it
 
-    if (command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::submitRequestGated), &rq) != kIOReturnSuccess) {
-        LOG("Sending command failed for tc %x, tid %x, iid %x, cid %x!", tc, tid, iid, cid);
+    IOReturn ret = kIOReturnTimeout;
+    for (int tries = 0; tries < SSH_REQUEST_TRIES && ret == kIOReturnTimeout; tries++)
+        ret = command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::submitRequestGated), &rq);
+    if (ret != kIOReturnSuccess) {
+        LOG("Sending command failed for tc %x, tid %x, iid %x, cid %x (status %x)!", tc, tid, iid, cid, ret);
         return 0;
     }
     return rq.rqid;
@@ -372,8 +383,9 @@ IOReturn SurfaceSerialHubDriver::getResponse(UInt8 tc, UInt8 tid, UInt8 iid, UIn
     if (ret != kIOReturnSuccess)
         return ret;
 
-    if (rq.received_len != rq.buffer_len)
-        DBG_LOG("Warning, given buffer_len(%d) and received data_len(%d) mismatched for tc %x, cid %x!", rq.buffer_len, rq.received_len, tc, cid);
+    // A shorter response is normal (e.g. HID feature reports), callers check what they need
+    if (rq.received_len > rq.buffer_len)
+        DBG_LOG("Warning, response of %d bytes truncated to %d for tc %x, cid %x!", rq.received_len, rq.buffer_len, tc, cid);
     if (received_len)
         *received_len = rq.received_len;
     return kIOReturnSuccess;
@@ -392,10 +404,27 @@ IOReturn SurfaceSerialHubDriver::notifySAM(UInt8 cid, const char *what) {
     rq.buffer = &ret;
     rq.buffer_len = 1;
 
-    IOReturn status = command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::submitRequestGated), &rq);
+    IOReturn status = kIOReturnTimeout;
+    for (int tries = 0; tries < SSH_REQUEST_TRIES && status == kIOReturnTimeout; tries++)
+        status = command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::submitRequestGated), &rq);
     if (status != kIOReturnSuccess || rq.received_len != 1 || ret != 0) {
         LOG("Unexpected response from %s notification (status %x, ret %x)", what, status, ret);
         return status != kIOReturnSuccess ? status : kIOReturnError;
+    }
+    return kIOReturnSuccess;
+}
+
+void SurfaceSerialHubDriver::releasePending() {
+    pending_requests--;
+    command_gate->commandWakeup(&pending_requests);
+}
+
+IOReturn SurfaceSerialHubDriver::waitForRequestSlot(Request *rq) {
+    // Like Linux' SSH_RTL_MAX_PENDING, SAM only gets a few requests to answer at a time
+    while (pending_requests >= SSH_MAX_PENDING) {
+        command_gate->commandSleep(&pending_requests, THREAD_UNINT);
+        if ((!awake && !rq->force) || !uart_controller)
+            return kIOReturnNotReady;
     }
     return kIOReturnSuccess;
 }
@@ -405,6 +434,8 @@ IOReturn SurfaceSerialHubDriver::submitRequestGated(Request *rq) {
         return kIOReturnNotReady;
     if (rq->payload_len > SSH_RX_BUF_SIZE - SSH_MSG_LEN(sizeof(SurfaceSerialCommand)))
         return kIOReturnNoSpace;
+    if (rq->wait && waitForRequestSlot(rq) != kIOReturnSuccess)
+        return kIOReturnNotReady;
 
     UInt16 payload_len = sizeof(SurfaceSerialCommand) + rq->payload_len;
     UInt16 len = SSH_MSG_LEN(payload_len);
@@ -440,12 +471,17 @@ IOReturn SurfaceSerialHubDriver::submitRequestGated(Request *rq) {
         w.buffer_len = rq->buffer_len;
         enqueue(&waiting_list, &w.entry);
         w.queued = true;
+        pending_requests++;
         /*
          * Like Linux, the response timeout only starts once the packet was ACKed; until then
          * the request may wait behind other packets and their retransmissions.
          */
         w.acked = !rq->seq;
         clock_interval_to_deadline(rq->seq ? SSH_PACKET_TIMEOUT : SSH_RESPONSE_TIMEOUT, kMillisecondScale, &w.deadline);
+        pkt->waiter = &w;
+    } else if (rq->ack) {
+        // Only the ACK is awaited, the waiter is not in waiting_list
+        clock_interval_to_deadline(SSH_PACKET_TIMEOUT, kMillisecondScale, &w.deadline);
         pkt->waiter = &w;
     }
 
@@ -459,12 +495,24 @@ IOReturn SurfaceSerialHubDriver::submitRequestGated(Request *rq) {
         delete pkt;
         if (ret != kIOReturnSuccess) {
             LOG("Sending NSQ command failed for tc %x, cid %x!", rq->tc, rq->cid);
-            if (w.queued)
+            if (w.queued) {
                 remqueue(&w.entry);
+                releasePending();
+            }
             return ret;
         }
     }
 
+    if (rq->ack && !rq->wait) {
+        while (!w.acked && !w.tx_failed) {
+            if (command_gate->commandSleep(&w, w.deadline, THREAD_UNINT) == THREAD_TIMED_OUT)
+                break;
+        }
+        detachWaiter(&w);
+        if (w.acked)
+            return kIOReturnSuccess;
+        return awake || rq->force ? kIOReturnTimeout : kIOReturnAborted;
+    }
     if (!rq->wait)
         return kIOReturnSuccess;
 
@@ -480,8 +528,10 @@ IOReturn SurfaceSerialHubDriver::submitRequestGated(Request *rq) {
     }
     detachWaiter(&w);
     if (!w.completed) {
-        if (w.queued)
+        if (w.queued) {
             remqueue(&w.entry);
+            releasePending();
+        }
         return awake || rq->force ? kIOReturnTimeout : kIOReturnAborted;
     }
     rq->received_len = w.received_len;
@@ -559,15 +609,10 @@ void SurfaceSerialHubDriver::retransmitTimeout(IOTimerEventSource *timer) {
 
 IOReturn SurfaceSerialHubDriver::registerHandlerGated(EventHandler *h, bool *exists) {
     *exists = false;
-    if (h->tc == 0) {
-        if (!queue_empty(&event_handler_lists[0]))
+    EventHandler *e;
+    qe_foreach_element(e, &event_handler_lists[h->tc], entry) {
+        if (e->client == h->client && (e->target_iid == h->target_iid || e->target_iid == 0 || h->target_iid == 0))
             *exists = true;
-    } else {
-        EventHandler *e;
-        qe_foreach_element(e, &event_handler_lists[h->tc], entry) {
-            if (e->client == h->client && (e->target_iid == h->target_iid || e->target_iid == 0 || h->target_iid == 0))
-                *exists = true;
-        }
     }
     if (!*exists)
         enqueue(&event_handler_lists[h->tc], &h->entry);
@@ -595,79 +640,71 @@ IOReturn SurfaceSerialHubDriver::unregisterHandlerGated(EventHandler *key, Event
     return kIOReturnSuccess;
 }
 
-IOReturn SurfaceSerialHubDriver::registerEvent(SurfaceSerialHubClient *client, SurfaceSerialEventRegistryType type, UInt8 tc, UInt8 iid) {
-    if (type >= SurfaceSerialEventTypeCount || tc >= SSH_REQID_MIN)
+IOReturn SurfaceSerialHubDriver::registerEvent(SurfaceSerialHubClient *client, SurfaceSerialEventRegistryType type, UInt8 tc, UInt8 iid, bool sequenced, UInt8 reg_tid) {
+    if (!client || type >= SurfaceSerialEventTypeCount || tc == 0 || tc >= SSH_REQID_MIN)
         return kIOReturnInvalid;
-
-    if (!client) {      // only enable the event
-        if (tc == 0)
-            return kIOReturnInvalid;
-        return sendEventCommand(type, tc, iid, true);
-    }
 
     EventHandler *h = new EventHandler;
     h->type = type;
     h->tc = tc;
     h->target_iid = iid;
+    h->reg_tid = reg_tid;
+    h->sequenced = sequenced;
     h->client = client;
 
     // Add the handler first so that no event is lost right after enabling it
     bool exists = false;
     command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::registerHandlerGated), h, &exists);
     if (exists) {
-        LOG("%s", tc == 0 ? "Already has a debug handler!" : "Event already registered!");
+        LOG("Event already registered!");
         delete h;
-        return tc == 0 ? kIOReturnNoResources : kIOReturnAborted;
+        return kIOReturnAborted;
     }
 
-    if (tc != 0) {
-        IOReturn ret = sendEventCommand(type, tc, iid, true);
-        if (ret != kIOReturnSuccess) {
-            EventHandler *removed = nullptr;
-            bool still_used = false;
-            command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::unregisterHandlerGated), h, &removed, &still_used);
-            if (removed)
-                delete removed;
-            return ret;
-        }
+    IOReturn ret = sendEventCommand(type, reg_tid, tc, iid, sequenced, true);
+    if (ret != kIOReturnSuccess) {
+        EventHandler *removed = nullptr;
+        bool still_used = false;
+        command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::unregisterHandlerGated), h, &removed, &still_used);
+        if (removed)
+            delete removed;
+        return ret;
     }
     return kIOReturnSuccess;
 }
 
 void SurfaceSerialHubDriver::unregisterEvent(SurfaceSerialHubClient *client, SurfaceSerialEventRegistryType type, UInt8 tc, UInt8 iid) {
-    if (type >= SurfaceSerialEventTypeCount || tc >= SSH_REQID_MIN)
+    if (!client || type >= SurfaceSerialEventTypeCount || tc == 0 || tc >= SSH_REQID_MIN)
         return;
 
-    if (client) {
-        EventHandler key = {};
-        key.client = client;
-        key.tc = tc;
-        key.target_iid = iid;
-        EventHandler *removed = nullptr;
-        bool still_used = false;
-        command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::unregisterHandlerGated), &key, &removed, &still_used);
-        if (removed) {
-            if (tc != 0 && !still_used)
-                sendEventCommand(removed->type, tc, removed->target_iid, false);
-            delete removed;
-        }
-    } else if (tc != 0) {
-        sendEventCommand(type, tc, iid, false);
+    EventHandler key = {};
+    key.client = client;
+    key.tc = tc;
+    key.target_iid = iid;
+    EventHandler *removed = nullptr;
+    bool still_used = false;
+    command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::unregisterHandlerGated), &key, &removed, &still_used);
+    if (removed) {
+        if (!still_used)
+            sendEventCommand(removed->type, removed->reg_tid, tc, removed->target_iid, removed->sequenced, false);
+        delete removed;
     }
 }
 
-IOReturn SurfaceSerialHubDriver::sendEventCommand(SurfaceSerialEventRegistryType type, UInt8 tc, UInt8 iid, bool enable) {
+IOReturn SurfaceSerialHubDriver::sendEventCommand(SurfaceSerialEventRegistryType type, UInt8 reg_tid, UInt8 tc, UInt8 iid, bool sequenced, bool enable) {
     SurfaceSerialEventData payload;
     payload.target_category = tc;
     payload.instance_id = iid;
     payload.request_id = tc;
-    payload.flags = SSH_EVENT_FLAG_SEQUENCED;
+    payload.flags = sequenced ? SSH_EVENT_FLAG_SEQUENCED : 0;
 
-    UInt8 ret = 0xff;
+    // Like Linux, an empty response counts as success, a non-zero status byte as failure
+    UInt8 ret = 0;
     UInt16 received = 0;
     UInt8 cid = enable ? event_conf[type].cid_enable : event_conf[type].cid_disable;
-    IOReturn status = getResponse(event_conf[type].target_category, event_conf[type].target_id, 0, cid, reinterpret_cast<UInt8 *>(&payload), sizeof(SurfaceSerialEventData), true, &ret, 1, &received);
-    if (status != kIOReturnSuccess || received != 1 || ret != 0) {
+    UInt8 tid = reg_tid ? reg_tid : event_conf[type].target_id;
+    IOReturn status = getResponse(event_conf[type].target_category, tid, 0, cid, reinterpret_cast<UInt8 *>(&payload), sizeof(SurfaceSerialEventData), true, &ret, 1, &received);
+    if (status != kIOReturnSuccess || received > 1 || ret != 0) {
         LOG("Unexpected response from event-%sable request for tc %x, iid %x (status %x, ret %x)", enable ? "en" : "dis", tc, iid, status, ret);
         return kIOReturnError;
     }
@@ -682,9 +719,14 @@ void SurfaceSerialHubDriver::restoreEvents(IOTimerEventSource *sender) {
      */
     EventKey events[SSH_MAX_RESTORED_EVENTS];
     int count = 0;
+    if (stopping)
+        return;
+    restoring = true;   // stop() waits for us, see beginStopGated()
     command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::collectEventsGated), events, &count);
-    for (int i = 0; i < count; i++)
-        sendEventCommand(events[i].type, events[i].tc, events[i].iid, true);
+    for (int i = 0; i < count && !stopping; i++)
+        sendEventCommand(events[i].type, events[i].reg_tid, events[i].tc, events[i].iid, events[i].sequenced, true);
+    restoring = false;
+    command_gate->commandWakeup(&stopping);
 }
 
 IOReturn SurfaceSerialHubDriver::collectEventsGated(EventKey *events, int *count) {
@@ -697,6 +739,8 @@ IOReturn SurfaceSerialHubDriver::collectEventsGated(EventKey *events, int *count
             events[*count].type = h->type;
             events[*count].tc = h->tc;
             events[*count].iid = h->target_iid;
+            events[*count].reg_tid = h->reg_tid;
+            events[*count].sequenced = h->sequenced;
             (*count)++;
         }
     }
@@ -794,21 +838,9 @@ bool SurfaceSerialHubDriver::start(IOService *provider) {
     registerService();
 
     /*
-     * The UART and GPIO controllers may start after us. Instead of polling for them, SAM is
-     * brought up when the UART named by ACPI is published, and the GPIO wake interrupt is
-     * added when its controller is. The handlers also run now for controllers that are up.
+     * The UART controller may start after us. Instead of polling for it, SAM is brought up
+     * when the UART named by ACPI is published; the handler also runs now if it is up.
      */
-    if (has_gpio) {
-        match = serviceMatching("VoodooGPIO");
-        if (match) {
-            gpio_notifier = addMatchingNotification(gIOFirstPublishNotification, match,
-                OSMemberFunctionCast(IOServiceMatchingNotificationHandler, this, &SurfaceSerialHubDriver::gpioPublished), this);
-            match->release();
-        }
-        if (!gpio_notifier)
-            LOG("Could not watch for the GPIO controller, SAM wake-up interrupt disabled");
-    }
-
     match = serviceMatching("VoodooUARTController");
     if (match) {
         uart_notifier = addMatchingNotification(gIOFirstPublishNotification, match,
@@ -857,40 +889,13 @@ IOReturn SurfaceSerialHubDriver::setUARTGated(VoodooUARTController *uart) {
     return kIOReturnSuccess;
 }
 
-bool SurfaceSerialHubDriver::gpioPublished(void *refCon, IOService *service, IONotifier *notifier) {
-    VoodooGPIO *gpio = service ? static_cast<VoodooGPIO *>(service->metaCast("VoodooGPIO")) : nullptr;
-    if (gpio)
-        command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::setGPIOGated), gpio);
-    return true;
-}
-
-IOReturn SurfaceSerialHubDriver::setGPIOGated(VoodooGPIO *gpio) {
-    if (gpio_controller || stopping)
-        return kIOReturnSuccess;
-    gpio->retain();
-    gpio_controller = gpio;
-    DBG_LOG("Got GPIO controller %s", gpio->getName());
-    setupGPIOInterrupt();
-    return kIOReturnSuccess;
-}
-
-void SurfaceSerialHubDriver::setupGPIOInterrupt() {
-    // The interrupt only wakes the system on SAM events, SAM works without it
-    gpio_interrupt = IOInterruptEventSource::interruptEventSource(this, OSMemberFunctionCast(IOInterruptEventAction, this, &SurfaceSerialHubDriver::gpioWakeUp), this, 0);
-    if (!gpio_interrupt || work_loop->addEventSource(gpio_interrupt) != kIOReturnSuccess) {
-        LOG("Could not create gpio interrupt, SAM wake-up interrupt disabled");
-        OSSafeReleaseNULL(gpio_interrupt);
-        return;
-    }
-    gpio_interrupt->enable();
-}
-
 void SurfaceSerialHubDriver::bringUp(IOTimerEventSource *sender) {
     // Thread call with the gate held; requests below drop it while they wait for SAM
     UInt32 version;
     if (stopping || sam_up || bringing_up || !uart_controller)
         return;
     bringing_up = true;
+    loadCapabilities();
 
     if (uart_controller->requestConnect(this, OSMemberFunctionCast(VoodooUARTController::MessageHandler, this, &SurfaceSerialHubDriver::bufferReceived), baudrate, data_bits, stop_bits, parity, flow_control) != kIOReturnSuccess) {
         LOG("Failed to connect to UART controller!");
@@ -905,7 +910,8 @@ void SurfaceSerialHubDriver::bringUp(IOTimerEventSource *sender) {
     LOG("SAM version %u.%u.%u", (version >> 24) & 0xff, (version >> 8) & 0xffff, version & 0xff);
     setProperty("SAM Version", version, 32);
 
-    notifySAM(SSH_CID_SAM_D0_ENTRY, "D0-entry");
+    if (d3_closes_handle)
+        notifySAM(SSH_CID_SAM_D0_ENTRY, "D0-entry");
     notifySAM(SSH_CID_SAM_DISPLAY_ON, "display-on");
 
     detectFeatures();
@@ -922,7 +928,7 @@ void SurfaceSerialHubDriver::bringUp(IOTimerEventSource *sender) {
     // Like Linux, the client devices are published as soon as SAM answers
     publishNubs();
     bringing_up = false;
-    command_gate->commandWakeup(&bringing_up);  // beginStopGated() waits on it
+    command_gate->commandWakeup(&stopping);     // beginStopGated() waits on it
     return;
 
 exit_connected:
@@ -934,15 +940,15 @@ exit:
     flushGated();       // no packet or retransmission may be left for the UART we drop
     OSSafeReleaseNULL(uart_controller);
     bringing_up = false;
-    command_gate->commandWakeup(&bringing_up);  // beginStopGated() waits on it
+    command_gate->commandWakeup(&stopping);     // beginStopGated() waits on it
 }
 
 IOReturn SurfaceSerialHubDriver::beginStopGated() {
     // The nubs are started by hand during bring-up, so IOKit does not serialise that with
-    // our termination: let a running bring-up finish first.
+    // our termination: let a running bring-up or event restore finish first.
     stopping = true;
-    while (bringing_up)
-        command_gate->commandSleep(&bringing_up, THREAD_UNINT);
+    while (bringing_up || restoring)
+        command_gate->commandSleep(&stopping, THREAD_UNINT);
     return kIOReturnSuccess;
 }
 
@@ -952,16 +958,13 @@ void SurfaceSerialHubDriver::stop(IOService *provider) {
         uart_notifier->remove();
         uart_notifier = nullptr;
     }
-    if (gpio_notifier) {
-        gpio_notifier->remove();
-        gpio_notifier = nullptr;
-    }
     command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::beginStopGated));
     bringup_timer->cancelTimeout();
     restore_timer->cancelTimeout();
     if (sam_up && awake) {
         notifySAM(SSH_CID_SAM_DISPLAY_OFF, "display-off");
-        notifySAM(SSH_CID_SAM_D0_EXIT, "D0-exit");
+        if (d3_closes_handle)
+            notifySAM(SSH_CID_SAM_D0_EXIT, "D0-exit");
     }
     // From here on requests fail at once instead of timing out and retrying
     setAwake(false);
@@ -994,6 +997,10 @@ IOReturn SurfaceSerialHubDriver::flushGated() {
     // Drop queued packets and fail requests still waiting for a response
     if (tx_inflight) {
         retransmit_timer->cancelTimeout();
+        if (tx_inflight->waiter) {
+            tx_inflight->waiter->tx_failed = true;
+            command_gate->commandWakeup(tx_inflight->waiter);
+        }
         delete[] tx_inflight->buffer;
         delete tx_inflight;
         tx_inflight = nullptr;
@@ -1001,6 +1008,10 @@ IOReturn SurfaceSerialHubDriver::flushGated() {
     Packet *pkt;
     qe_foreach_element_safe(pkt, &tx_queue, entry) {
         remqueue(&pkt->entry);
+        if (pkt->waiter) {
+            pkt->waiter->tx_failed = true;
+            command_gate->commandWakeup(pkt->waiter);
+        }
         delete[] pkt->buffer;
         delete pkt;
     }
@@ -1008,6 +1019,7 @@ IOReturn SurfaceSerialHubDriver::flushGated() {
     qe_foreach_element_safe(req, &waiting_list, entry) {
         remqueue(&req->entry);
         req->queued = false;
+        releasePending();
         command_gate->commandWakeup(req);   // completed stays false
     }
 
@@ -1028,18 +1040,20 @@ IOReturn SurfaceSerialHubDriver::setPowerState(unsigned long whichState, IOServi
     if (whichState == 0) {
         if (awake) {
             restore_timer->cancelTimeout();
+            // Like Linux, D0 exit/entry only where _DSM says SAM closes its UART handle in D3
             notifySAM(SSH_CID_SAM_DISPLAY_OFF, "display-off");
-            notifySAM(SSH_CID_SAM_D0_EXIT, "D0-exit");
+            if (d3_closes_handle)
+                notifySAM(SSH_CID_SAM_D0_EXIT, "D0-exit");
             setAwake(false);
             command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::flushGated));
             DBG_LOG("Going to sleep");
         }
     } else {
         if (!awake && !stopping) {
-            // Start from a clean receive state, nothing is queued while asleep
-            command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::flushGated));
+            // The state was flushed when going to sleep, nothing is queued while asleep
             setAwake(true);
-            notifySAM(SSH_CID_SAM_D0_ENTRY, "D0-entry");
+            if (d3_closes_handle)
+                notifySAM(SSH_CID_SAM_D0_ENTRY, "D0-entry");
             notifySAM(SSH_CID_SAM_DISPLAY_ON, "display-on");
             // Re-enabling the events may take a while if SAM is slow, keep it off the PM thread
             restore_timer->setTimeoutMS(1);
@@ -1053,10 +1067,6 @@ void SurfaceSerialHubDriver::releaseResources() {
     if (uart_notifier) {
         uart_notifier->remove();
         uart_notifier = nullptr;
-    }
-    if (gpio_notifier) {
-        gpio_notifier->remove();
-        gpio_notifier = nullptr;
     }
     // Terminating also stops the drivers attached to the nubs and detaches them from us
     if (battery_nub) {
@@ -1080,11 +1090,6 @@ void SurfaceSerialHubDriver::releaseResources() {
         uart_interrupt->disable();
         work_loop->removeEventSource(uart_interrupt);
         OSSafeReleaseNULL(uart_interrupt);
-    }
-    if (gpio_interrupt) {
-        gpio_interrupt->disable();
-        work_loop->removeEventSource(gpio_interrupt);
-        OSSafeReleaseNULL(gpio_interrupt);
     }
     if (bringup_timer) {
         bringup_timer->cancelTimeout();
@@ -1110,7 +1115,6 @@ void SurfaceSerialHubDriver::releaseResources() {
     }
     OSSafeReleaseNULL(work_loop);
     OSSafeReleaseNULL(uart_controller);
-    OSSafeReleaseNULL(gpio_controller);
 }
 
 #pragma mark - Resources
@@ -1146,19 +1150,56 @@ IOReturn SurfaceSerialHubDriver::getDeviceResources() {
     setProperty("UART ResourceSource", uart_resource_source);
     setProperty("UART Baudrate", baudrate, 32);
 
-    has_gpio = parser.found_gpio_interrupts;
-    if (has_gpio) {
-        gpio_pin = parser.gpio_interrupts.pin_number;
-        gpio_irq = 0x00000001; // Set irq type to edge rising, like Linux' ssam_irq_setup()
-    } else
-        LOG("No GPIO interrupt found, SAM wake-up interrupt disabled");
-
+    /*
+     * The GpioInt resource is SAM's wake-up line. Linux only enables it during suspend, as a
+     * wake source, and its handler does nothing; macOS cannot use it to wake, so it is not used.
+     */
     return kIOReturnSuccess;
+}
+
+void SurfaceSerialHubDriver::loadCapabilities() {
+    /*
+     * Like Linux' ssam_controller_caps_load_from_acpi(): _DSM function 8 tells whether SAM
+     * closes the UART handle in D3, which decides whether it gets D0 exit/entry notifications.
+     * Older models have no such _DSM; the default is no.
+     */
+    static const UInt8 ssh_dsm_uuid[16] = {0xe1, 0x83, 0xe3, 0xd5, 0x92, 0xd8, 0x76, 0x4a,
+                                           0x89, 0xfc, 0xf6, 0xaa, 0xae, 0x7e, 0xd5, 0xb5};
+    d3_closes_handle = false;
+    UInt32 funcs = 0;
+    for (UInt32 fn = 0; fn <= 8; fn += 8) {
+        OSObject *params[4] = {
+            OSData::withBytes(ssh_dsm_uuid, sizeof(ssh_dsm_uuid)),
+            OSNumber::withNumber(0ULL, 32),
+            OSNumber::withNumber(fn, 32),
+            OSArray::withCapacity(1),
+        };
+        OSObject *result = nullptr;
+        bool ok = params[0] && params[1] && params[2] && params[3] &&
+                  acpi_device->evaluateObject("_DSM", &result, params, 4) == kIOReturnSuccess;
+        for (int i = 0; i < 4; i++)
+            OSSafeReleaseNULL(params[i]);
+        if (ok && fn == 0) {
+            if (OSData *mask = OSDynamicCast(OSData, result))
+                memcpy(&funcs, mask->getBytesNoCopy(), min((UInt32)mask->getLength(), (UInt32)sizeof(funcs)));
+            if (!(funcs & BIT(0)) || !(funcs & BIT(8))) {
+                OSSafeReleaseNULL(result);
+                break;
+            }
+        } else if (ok) {
+            if (OSNumber *value = OSDynamicCast(OSNumber, result))
+                d3_closes_handle = value->unsigned32BitValue() != 0;
+        }
+        OSSafeReleaseNULL(result);
+        if (!ok)
+            break;
+    }
+    setProperty("SAM D3 Closes Handle", d3_closes_handle);
 }
 
 void SurfaceSerialHubDriver::detectFeatures() {
     const char *model = nullptr;
-    features = SAM_BAT;     // previous behaviour for unknown models
+    features = SAM_BAT | SAM_HID;   // unknown models: probe like before (the HID nub also tries the legacy keyboard)
 
     for (size_t i = 0; i < sizeof(surface_models) / sizeof(surface_models[0]); i++) {
         OSDictionary *match = nameMatching(surface_models[i].hub_id);
@@ -1190,6 +1231,8 @@ void SurfaceSerialHubDriver::publishNubs() {
     // Part of bringUp(), with the gate held; the nubs' start() drops it while waiting for SAM
     if (stopping)
         return;
+    // Only where SAM has a keyboard: elsewhere its requests would just time out
+    bool want_hid = hasFeature(SurfaceSAMFeatureHIDKeyboard) || hasFeature(SurfaceSAMFeatureLegacyKeyboard);
 
     SurfaceBatteryNub *battery = OSTypeAlloc(SurfaceBatteryNub);
     if (!battery || !battery->init() || !battery->attach(this)) {
@@ -1205,7 +1248,7 @@ void SurfaceSerialHubDriver::publishNubs() {
     }
     battery_nub = battery;  // terminated in releaseResources() even if we are stopping now
 
-    if (!stopping) {
+    if (!stopping && want_hid) {
         SurfaceHIDNub *hid = OSTypeAlloc(SurfaceHIDNub);
         if (!hid || !hid->init() || !hid->attach(this)) {
             LOG("Failed to init Surface HID nub!");
@@ -1220,33 +1263,4 @@ void SurfaceSerialHubDriver::publishNubs() {
         }
         hid_nub = hid;
     }
-}
-
-#pragma mark - GPIO wake interrupt
-
-void SurfaceSerialHubDriver::gpioWakeUp(IOInterruptEventSource *sender, int count) {
-    DBG_LOG("GPIO wake up event happened!");
-}
-
-IOReturn SurfaceSerialHubDriver::enableInterrupt(int source) {
-    return gpio_controller ? gpio_controller->enableInterrupt(gpio_pin) : kIOReturnNoInterrupt;
-}
-
-IOReturn SurfaceSerialHubDriver::disableInterrupt(int source) {
-    return gpio_controller ? gpio_controller->disableInterrupt(gpio_pin) : kIOReturnNoInterrupt;
-}
-
-IOReturn SurfaceSerialHubDriver::getInterruptType(int source, int* interrupt_type) {
-    return gpio_controller ? gpio_controller->getInterruptType(gpio_pin, interrupt_type) : kIOReturnNoInterrupt;
-}
-
-IOReturn SurfaceSerialHubDriver::registerInterrupt(int source, OSObject *target, IOInterruptAction handler, void *refcon) {
-    if (!gpio_controller)
-        return kIOReturnNoInterrupt;
-    gpio_controller->setInterruptTypeForPin(gpio_pin, gpio_irq);
-    return gpio_controller->registerInterrupt(gpio_pin, target, handler, refcon);
-}
-
-IOReturn SurfaceSerialHubDriver::unregisterInterrupt(int source) {
-    return gpio_controller ? gpio_controller->unregisterInterrupt(gpio_pin) : kIOReturnNoInterrupt;
 }

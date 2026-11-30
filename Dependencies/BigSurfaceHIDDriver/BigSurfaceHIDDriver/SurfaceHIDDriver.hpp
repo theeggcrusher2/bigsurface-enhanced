@@ -49,7 +49,7 @@ public:
     
     IOReturn getRawReport(SurfaceHIDDeviceType device, UInt8 report_id, UInt8 *buffer, UInt16 len);
     
-    void setRawReport(SurfaceHIDDeviceType device, UInt8 report_id, bool feature, UInt8 *buffer, UInt16 len);
+    IOReturn setRawReport(SurfaceHIDDeviceType device, UInt8 report_id, bool feature, UInt8 *buffer, UInt16 len);
     
 private:
     SurfaceHIDNub*          nub {nullptr};
@@ -81,6 +81,10 @@ private:
     
     void touchpadInputReceived(IOInterruptEventSource *sender, int count);
     
+    bool startTouchpad();
+
+    void releaseTouchpad();
+
     void releaseResources();
 };
 

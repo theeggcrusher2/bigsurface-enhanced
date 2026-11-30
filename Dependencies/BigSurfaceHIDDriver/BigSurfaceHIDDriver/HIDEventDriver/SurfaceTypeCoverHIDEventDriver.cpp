@@ -18,9 +18,17 @@
 OSDefineMetaClassAndStructors(SurfaceTypeCoverHIDEventDriver, VoodooI2CPrecisionTouchpadHIDEventDriver);
 
 void SurfaceTypeCoverHIDEventDriver::handleInterruptReport(AbsoluteTime timestamp, IOMemoryDescriptor *report, IOHIDReportType report_type, UInt32 report_id) {
-    super::handleInterruptReport(timestamp, report, report_type, report_id);
+    // Keyboard and touchpad share the interface: only touch reports go through the touch path,
+    // otherwise every key press re-sends the last touch frame
+    if (!digitiser.contact_count || digitiser.contact_count->getReportID() == report_id)
+        super::handleInterruptReport(timestamp, report, report_type, report_id);
     
     handleKeyboardReport(timestamp, report_id);
+}
+
+void SurfaceTypeCoverHIDEventDriver::handleStop(IOService* provider) {
+    OSSafeReleaseNULL(keyboard.elements);
+    super::handleStop(provider);
 }
 
 void SurfaceTypeCoverHIDEventDriver::handleKeyboardReport(AbsoluteTime timeStamp, UInt32 reportID) {

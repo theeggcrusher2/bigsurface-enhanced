@@ -57,6 +57,9 @@ void SurfaceBattery::updateInfoExtended(OSArray *bix) {
     bi.state.designCapacityWarning  = getNumberFromArray(bix, BIXDesignCapacityOfWarning);
     bi.state.designCapacityLow      = getNumberFromArray(bix, BIXDesignCapacityOfLow);
     bi.cycle                        = getNumberFromArray(bix, BIXCycleCount);
+    // Like Linux' sprw_battery_get_full_cap_safe()
+    if (!bi.state.lastFullChargeCapacity || bi.state.lastFullChargeCapacity == BatteryInfo::ValueUnknown)
+        bi.state.lastFullChargeCapacity = bi.designCapacity;
     getStringFromArray(bix, BIXModelNumber, bi.deviceName, BatteryInfo::MaxStringLen);
     getStringFromArray(bix, BIXSerialNumber, bi.serial, BatteryInfo::MaxStringLen);
 //    getStringFromArray(bix, BIXBatteryType, bi.batteryType, BatteryInfo::MaxStringLen);
@@ -86,10 +89,20 @@ bool SurfaceBattery::updateStatus(UInt32 *bst) {
 	st.presentRate = bst[BSTPresentRate];
 	st.remainingCapacity = bst[BSTRemainingCapacity];
 	st.presentVoltage = bst[BSTPresentVoltage];
+	// Unknown values as in VirtualSMC's ACPIBattery, checked before the mWh conversion
+	if (st.presentRate == BatteryInfo::ValueUnknown)
+		st.presentRate = 0;
+	if (!st.presentVoltage || st.presentVoltage == BatteryInfo::ValueUnknown)
+		st.presentVoltage = st.designVoltage;
+	if (st.remainingCapacity == BatteryInfo::ValueUnknown)
+		st.remainingCapacity = 0;
 	if (st.powerUnitIsWatt) {
 		st.presentRate = st.presentRate * 1000 / st.designVoltage;
 		st.remainingCapacity = st.remainingCapacity * 1000 / st.designVoltage;
 	}
+	// Zero capacity is not allowed and leads to boot failure (VirtualSMC)
+	if (!st.remainingCapacity)
+		st.remainingCapacity = 1;
 
 	// Sometimes this value can be either reported incorrectly or miscalculated
 	// and exceed the actual capacity. Simply workaround it by capping the value.

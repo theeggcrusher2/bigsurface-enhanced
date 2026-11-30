@@ -90,6 +90,8 @@ class EXPORT VoodooI2CDigitiserTransducer : public OSObject {
     
 public:
     DigitiserTransducerButtonState physical_button;
+    bool has_secondary_button = false;
+    DigitiserTransducerButtonState confidence;      // 0: palm, the contact is still reported
     
     DigitiserTransducerCoordinates coordinates;
     DigitiserTransducerCoordinates last_coordinates;

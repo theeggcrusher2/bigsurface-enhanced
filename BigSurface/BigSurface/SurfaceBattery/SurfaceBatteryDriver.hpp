@@ -11,9 +11,9 @@
 #include "BatteryManager.hpp"
 #include "../SurfaceSerialHubDevices/SurfaceBatteryNub.hpp"
 
-#define BST_UPDATE_QUICK    1000
-#define BST_UPDATE_NORMAL   30000
-#define BST_UPDATE_QUICK_CNT    5
+#define BST_UPDATE_NORMAL       30000   // periodic battery refresh, ms
+#define BST_UPDATE_RETRY        5000    // after a failed read
+#define BST_ADAPTER_RECHECK     5000    // Linux' battery update quirk: re-read once after an adapter change
 
 #define THERMAL_UPDATE_INTERVAL     3000    // fan speed refresh, ms
 #define THERMAL_SENSOR_UPDATE_TICKS 10      // thermal sensors are refreshed every 10th fan refresh
@@ -98,24 +98,20 @@ public:
 private:
     IOWorkLoop*             work_loop {nullptr};
     IOTimerEventSource*     timer {nullptr};
-    IOInterruptEventSource* update_bix {nullptr};
     IOInterruptEventSource* update_bst {nullptr};
     IOTimerEventSource*     thermal_timer {nullptr};
     SurfaceBatteryNub*      nub {nullptr};
     
     bool    awake {false};
     bool    power_connected {true};
-    bool    bix_fail {true};
-    int     quick_cnt {0};
-    bool    bat_missing {false};
-    bool    sync {false};
+    bool    bix_fail {true};        // BIX has to be (re-)read
+    bool    adapter_recheck {false};
     bool    trip_point_set {false};
     UInt32  thermal_ticks {0};
-    AbsoluteTime last_update {0};
 
     void eventReceived(SurfaceBatteryNub *sender, SurfaceBatteryEventType type);
     
-    void updateBatteryInformation(IOInterruptEventSource *sender, int count);
+    bool updateBatteryInformation();
     
     void updateBatteryStatus(IOInterruptEventSource *sender, int count);
     
@@ -127,7 +123,6 @@ private:
 
     void applyPerformanceMode();
 
-    void reportFakeBattery();
     
     void releaseResources();
 };

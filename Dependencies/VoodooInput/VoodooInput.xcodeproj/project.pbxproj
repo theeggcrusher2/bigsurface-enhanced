@@ -14,6 +14,9 @@
 		7BBAB21822E3AD0E00B2941A /* VoodooInputSimulatorDevice.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BBAB21222E3AD0D00B2941A /* VoodooInputSimulatorDevice.cpp */; };
 		7BBAB21922E3AD0E00B2941A /* VoodooInputActuatorDevice.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7BBAB21322E3AD0D00B2941A /* VoodooInputActuatorDevice.cpp */; };
 		7BBAB21B22E3AD0E00B2941A /* VoodooInputActuatorDevice.hpp in Headers */ = {isa = PBXBuildFile; fileRef = 7BBAB21522E3AD0E00B2941A /* VoodooInputActuatorDevice.hpp */; };
+		6F4444F02BCAA3D7075FCCCF /* TrackpointDevice.hpp in Headers */ = {isa = PBXBuildFile; fileRef = 16CA5627186536B177ADEA61 /* TrackpointDevice.hpp */; };
+		BBBE4219E459CD9B124411AE /* TrackpointDevice.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7164A85C2552B09A2166302E /* TrackpointDevice.cpp */; };
+		8E4861513FB1963074233CA8 /* VoodooInputIDs.hpp in Headers */ = {isa = PBXBuildFile; fileRef = 1409D9A7034861DD862F0372 /* VoodooInputIDs.hpp */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -30,6 +33,9 @@
 		CEC086462439FD3E00F5B701 /* MultitouchHelpers.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MultitouchHelpers.h; sourceTree = "<group>"; };
 		CEC086472439FD3E00F5B701 /* VoodooInputEvent.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VoodooInputEvent.h; sourceTree = "<group>"; };
 		CEC086482439FD3E00F5B701 /* VoodooInputMessages.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VoodooInputMessages.h; sourceTree = "<group>"; };
+		16CA5627186536B177ADEA61 /* TrackpointDevice.hpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.h; path = TrackpointDevice.hpp; sourceTree = "<group>"; };
+		7164A85C2552B09A2166302E /* TrackpointDevice.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = TrackpointDevice.cpp; sourceTree = "<group>"; };
+		1409D9A7034861DD862F0372 /* VoodooInputIDs.hpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.h; path = VoodooInputIDs.hpp; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -70,6 +76,8 @@
 				7BBAB1FC22E3A2F800B2941A /* VoodooInput.hpp */,
 				7BBAB1FE22E3A2F800B2941A /* VoodooInput.cpp */,
 				7BBAB20022E3A2F800B2941A /* Info.plist */,
+				5AAA8133AB1AE25DBE772699 /* Trackpoint */,
+				1409D9A7034861DD862F0372 /* VoodooInputIDs.hpp */,
 			);
 			path = VoodooInput;
 			sourceTree = "<group>";
@@ -104,6 +112,15 @@
 			path = VoodooInputMultitouch;
 			sourceTree = "<group>";
 		};
+		5AAA8133AB1AE25DBE772699 /* Trackpoint */ = {
+			isa = PBXGroup;
+			children = (
+				16CA5627186536B177ADEA61 /* TrackpointDevice.hpp */,
+				7164A85C2552B09A2166302E /* TrackpointDevice.cpp */,
+			);
+			path = Trackpoint;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXHeadersBuildPhase section */
@@ -114,6 +131,8 @@
 				7BBAB21722E3AD0E00B2941A /* VoodooInputSimulatorDevice.hpp in Headers */,
 				7BBAB21B22E3AD0E00B2941A /* VoodooInputActuatorDevice.hpp in Headers */,
 				7BBAB1FD22E3A2F800B2941A /* VoodooInput.hpp in Headers */,
+				6F4444F02BCAA3D7075FCCCF /* TrackpointDevice.hpp in Headers */,
+				8E4861513FB1963074233CA8 /* VoodooInputIDs.hpp in Headers */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -200,6 +219,7 @@
 				7BBAB1FF22E3A2F800B2941A /* VoodooInput.cpp in Sources */,
 				7BBAB21922E3AD0E00B2941A /* VoodooInputActuatorDevice.cpp in Sources */,
 				7BBAB21822E3AD0E00B2941A /* VoodooInputSimulatorDevice.cpp in Sources */,
+				BBBE4219E459CD9B124411AE /* TrackpointDevice.cpp in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -342,9 +362,9 @@
 				INFOPLIST_FILE = VoodooInput/Info.plist;
 				LIBRARY_SEARCH_PATHS = "";
 				MACOSX_DEPLOYMENT_TARGET = 10.12;
-				MARKETING_VERSION = 1.1.3;
+				MARKETING_VERSION = 1.1.7;
 				MODULE_NAME = me.kishorprins.VoodooInput;
-				MODULE_VERSION = 1.1.3;
+				MODULE_VERSION = 1.1.7;
 				PRODUCT_BUNDLE_IDENTIFIER = me.kishorprins.VoodooInput;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				RUN_CLANG_STATIC_ANALYZER = YES;
@@ -365,9 +385,9 @@
 				INFOPLIST_FILE = VoodooInput/Info.plist;
 				LIBRARY_SEARCH_PATHS = "";
 				MACOSX_DEPLOYMENT_TARGET = 10.12;
-				MARKETING_VERSION = 1.1.3;
+				MARKETING_VERSION = 1.1.7;
 				MODULE_NAME = me.kishorprins.VoodooInput;
-				MODULE_VERSION = 1.1.3;
+				MODULE_VERSION = 1.1.7;
 				PRODUCT_BUNDLE_IDENTIFIER = me.kishorprins.VoodooInput;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				WRAPPER_EXTENSION = kext;
