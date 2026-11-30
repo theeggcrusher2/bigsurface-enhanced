@@ -46,7 +46,6 @@ The following Intel LPSS UART controllers are supported:
 | Alder Lake P/M/S | `51a8` `51a9` `51c7`, `54a8` `54a9` `54c7`, `7aa8` `7aa9` `7adc` `7afe` | 100 MHz |
 | Raptor Lake S | `7a28` `7a29` `7a5c` `7a7e` | 100 MHz |
 | Meteor Lake P | `7e25` `7e26` `7e52` | 100 MHz |
-| Lunar Lake M | `a825` `a826` `a852` | 100 MHz |
 
 The divisor latch is always 1, the LPSS fractional clock divider (M/N) is programmed so that the UART clock is 16 times
 the requested baud rate, like Linux 8250_dw does. For example:

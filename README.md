@@ -40,7 +40,6 @@ The Surface Aggregator Module (SAM) is reached through an Intel LPSS UART. Check
 | Tiger Lake | `a0a8` `a0a9` `a0c7` `a0da`–`a0dd`, TGL-H `43a7`–`43a9` `43da` | Surface Laptop 4 (Intel), Pro 7+, Pro 8, Laptop Go 2, Laptop Studio |
 | Alder Lake / Raptor Lake | `51a8` `51a9` `51c7`, `54a8` `54a9` `54c7`, `7aa8` `7aa9` `7adc` `7afe`, `7a28` `7a29` `7a5c` `7a7e` | Surface Laptop 5, Pro 9, Laptop Go 3, Laptop Studio 2 |
 | Meteor Lake | `7e25` `7e26` `7e52` | Surface Laptop 6, Pro 10 |
-| Lunar Lake | `a825` `a826` `a852` | Surface Pro 11 (Intel), untested; no GPIO driver yet, so no buttons |
 
 Cannon Lake and Comet Lake UARTs are matched as well. The UART input clock (120 MHz up to Ice Lake, 100 MHz from Tiger Lake on)
 is set per platform and the clock divider is computed from the baud rate in the ACPI `UartSerialBusV2` descriptor. When a

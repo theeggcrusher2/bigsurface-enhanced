@@ -58,7 +58,6 @@ static const SurfaceModelConfig surface_models[] = {
     {"MSHW0263", "Surface Pro 8",                   SAM_BAT | SAM_HID},
     {"MSHW0343", "Surface Pro 9",                   SAM_BAT_FAN | SAM_HID},
     {"MSHW0510", "Surface Pro 10",                  SAM_BAT_FAN | SAM_HID},
-    {"MSHW0583", "Surface Pro 11",                  SAM_BAT_FAN | SAM_HID},
     {"MSHW0117", "Surface Book 3",                  SAM_BAT | SAM_HID},
     {"MSHW0114", "Surface Laptop 3 (13\", Intel)",  SAM_BAT | SAM_HID},
     {"MSHW0110", "Surface Laptop 3/4 (15\", AMD)",  SAM_BAT | SAM_HID},
