@@ -8,7 +8,7 @@ PS : If you have a better name, please let me know.
 
 ## How to install
 
-You will need to first **DELETE** all the original **VoodooI2C** kexts including its plugins (all of them), **SMCBatteryManager.kext**, **SMCLightSensor.kext** and **SSDT_ALS0.aml**, then add BigSurface and SSDT-SURFACE.aml into opencore's `config.plist` in the order specified as below<img width="897" alt="截屏2023-02-09 23 22 47" src="https://user-images.githubusercontent.com/18528518/217953005-a00e42ff-39c5-44f8-90e9-4e8efba6b1ea.png">
+You will need to first **DELETE** all the original **VoodooI2C** kexts including its plugins (all of them), **SMCBatteryManager.kext**, **SMCLightSensor.kext** and **SSDT_ALS0.aml**, then add BigSurface and SSDT-SURFACE.aml into opencore's `config.plist` in the order specified as below. Keep VirtualSMC's **SMCProcessor.kext**: the CPU temperatures in iStat Menus, Stats etc. come from it, BigSurface adds the battery, fan and SAM sensors<img width="897" alt="截屏2023-02-09 23 22 47" src="https://user-images.githubusercontent.com/18528518/217953005-a00e42ff-39c5-44f8-90e9-4e8efba6b1ea.png">
 
 BigSurface bundles its own copies of VoodooGPIO (`org.coolstar.VoodooGPIO`) and VoodooSerial
 (I2C + UART). Do not load another VoodooGPIO next to it.
@@ -60,6 +60,9 @@ The Surface Laptop 3/4 15" with AMD CPUs are not supported, their SAM is connect
   > The code is based on VoodooI2CHID.kext, but added **integrated and hot pluggable touchpad&keyboard support**.
 - Buttons
   > Power/VolumeUp/VolumeDown buttons all works properly
+  > 
+  > Like Linux, the button state is read from its GPIO pin. Where the pin is not seen to change (reported on some models),
+  > each edge toggles the state instead.
 - Ambient Light Sensor
   > ACPI device name: ACSD, attached under I2C4. **ONLY SP7 and SL3 devices use this hardware** for other devices, you need to write your own driver and then make a pull request. I am happy to merge your driver in :)
 - Battery status--Surface Serial Hub
@@ -75,8 +78,17 @@ The Surface Laptop 3/4 15" with AMD CPUs are not supported, their SAM is connect
   > On models with a SAM controlled fan (Surface Laptop 5/6, Pro 9 and later) the matching fan profile is set as well,
   > like Linux `surface_platform_profile` does.
 - Fan speed and thermal sensors (Surface Laptop 5/6, Pro 9 and later)
-  > The fan speed is published as SMC key `F0Ac` (visible in tools like Stats/iStat) and as `Fan Speed (RPM)` on
-  > `SurfaceBatteryDriver`. The SAM thermal sensors are listed in `Temperatures (0.1 C)` on the same object.
+  > For monitoring apps (iStat Menus, Stats, Macs Fan Control, HWMonitorSMC2) the fan is SMC fan 0: `F0Ac` is its speed,
+  > `F0Mn` is 0 and `F0Mx` starts at 6000 rpm (`FanMaxRPM`) and grows with the fastest speed seen, because SAM, like
+  > Linux' `surface_fan`, only reports the current speed. The fan cannot be controlled, SAM sets it from the performance
+  > mode, so the keys are read-only.
+  > 
+  > Every SAM thermal sensor that can be read is an SMC key. SAM only names them (`I_RTS1`…`I_RTS8`), it does not say
+  > where they are, so they are "Thermal Zone" keys `TZ0C`, `TZ1C`, … by default (shown by Stats and iSMC). To show a
+  > sensor under another key, e.g. one your app labels, map its name in `ThermalSensorKeys` (see Configuration). The
+  > mapping in use is shown as `Thermal Sensor SMC Keys` on `SurfaceBatteryDriver`, the readings as `Temperatures (0.1 C)`.
+  > The sensors are read every 3 s while an app reads their keys and every 30 s otherwise, SAM also carries the keyboard
+  > and touchpad. The battery temperature (`TB0T`) is only published on models that have a battery sensor.
 - Keyboard & touchpad through SAM (Surface Laptop 3–6, Laptop Studio, Book 3, Pro 8 and later)
   > Works on the Laptop 3 and 5, all keys and gestures are recognised properly. The other models use the same SAM HID
   > devices (the Laptop Studio at target 1, see `SAMFeatures`). The touchpad reports palms (the confidence bit) and its
@@ -84,6 +96,10 @@ The Surface Laptop 3/4 15" with AMD CPUs are not supported, their SAM is connect
   > 
   > On the Pro 8 and later the Type Cover has to be attached when the system starts, detaching and re-attaching it is not
   > handled yet (Linux does it with the KIP hub).
+  > 
+  > Touches that start within `QuietTimeAfterTyping` (400 ms) after a key press are ignored until they are lifted,
+  > like libinput's disable-while-typing, so palms do not move the pointer while typing. A touch that was already
+  > there carries on. Set it in the `Surface Touchpad HID Event Driver` personality of BigSurfaceHIDDriver, 0 turns it off.
   > 
   > Known issue: neither keyboard nor touchpad can wake up the system.
 - Touch Screen & Stylus Yes, this also works :)
@@ -115,6 +131,8 @@ These properties can be changed in the IOKit personalities of `BigSurface.kext/C
 | Personality | Property | Default | Meaning |
 |---|---|---|---|
 | Surface Battery | `PerformanceMode` | (unset) | Platform profile, see above. Unset leaves SAM's profile alone |
+| Surface Battery | `FanMaxRPM` | 6000 | Initial `F0Mx` (fan maximum) for monitoring apps, it grows with the fastest speed seen |
+| Surface Battery | `ThermalSensorKeys` | (unset) | Dictionary from SAM sensor name to SMC key, e.g. `I_RTS1` → `Ts0P`. Keys have 4 characters and start with `T`; sensors not listed are `TZnC` |
 | Surface Serial Hub | `SAMFeatures` | (detected) | Override the optional SAM functions of unknown models, a sum of: `0x01` battery, `0x02` performance mode, `0x04` fan profile, `0x08` fan speed, `0x10` thermal sensors, `0x20` legacy keyboard (Laptop 1/2), `0x40` HID keyboard, `0x80` HID touchpad, `0x100` HID devices at target 1 (Laptop Studio). A Laptop 5 is `0xDF`. Unknown models get `0xC3` |
 
 In `VoodooSerial.kext/Contents/Info.plist`, `UARTPolling` (boolean) on the UART personality makes the UART polled instead of
@@ -131,6 +149,10 @@ The model is detected from the ACPI id of the SSAM platform hub (e.g. `MSHW0250`
   > 
   > Even Linux failed to drive the cameras on SP7 (IPU4), SP6 and before (IPU3) might be possible but I do not have the device.
 - Touch screen on Tiger Lake and later (Intel Touch Host Controller, see above)
+  > Needs a port of [ithc](https://github.com/quo/ithc-linux): a PCI driver with DMA rings for the THC (Tiger Lake to
+  > Meteor Lake ids `a0d0`/`a0d1`, `43d0`/`43d1`, `51d0`/`51d1`, `7ad8`/`7ad9`, `7a58`/`7a59`, `7e49`/`7e4b`) that feeds
+  > the touch data to IPTSDaemon like the Management Engine path does for the older models. It has to be developed on
+  > the hardware.
 
 ## Important
 Surface Pro 7 and Book 3 seem to have issues for macOS to recognize properly the battery in System Preferences. PM Profile in FACP is tablet not laptop.
@@ -148,6 +170,21 @@ Thanks to @he1833
 The lid only wakes the system if its GPE is enabled as a wake source, which Linux does with `surface_gpe`.
 The lid GPEs are `_L17` (Pro 4, Book 1/2), `_L4F` (Pro 5/6), `_L4D` (Pro 7, Book 3, Laptop 3), `_L4B` (Pro 8, Laptop 4 Intel,
 Laptop Studio) and `_L57` (Laptop 1/2). If lid wake does not work, point the `_PRW` of the lid device at that GPE in an SSDT.
+
+## Changes in 1.3.1
+- Thermal sensors and the fan range as SMC keys, so iStat Menus, Stats and Macs Fan Control show them (Macs Fan Control
+  showed 65535 as the fan's minimum and maximum: there were no `F0Mn`/`F0Mx` keys); `TB0T` only where the battery
+  temperature is known
+- Keyboard and touchpad are published before the thermal sensors are probed; probing sensors SAM lists but never answers
+  for (the Laptop 5's `I_VTS` sensors) took several seconds each before keyboard and touchpad came up
+- Disable-while-typing for the SAM keyboard and touchpad: `QuietTimeAfterTyping` was configured but nothing told the
+  touchpad about key presses (upstream relies on VoodooPS2). Unlike upstream, which drops all touchpad reports while
+  typing and can leave a lifted finger stuck, only touches that start while typing are ignored
+- Battery manufacturer and type are read from `_BIX` like Linux (System Information showed "XavierXia")
+- Buttons: VoodooGPIO configures interrupt pads as inputs like Linux, so their level can be read; the button state is
+  read from the pin once it is seen to change, an even number of edges at once is a whole press instead of none, and
+  held buttons are released when going to sleep
+- Lunar Lake dropped (it was untested and had no GPIO driver)
 
 ## Changes in 1.3.0
 - Tiger Lake, Alder Lake, Raptor Lake and Meteor Lake support for the UART, I2C and GPIO controllers
