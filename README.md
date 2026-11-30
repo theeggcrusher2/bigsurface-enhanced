@@ -184,6 +184,8 @@ Laptop Studio) and `_L57` (Laptop 1/2). If lid wake does not work, point the `_P
 - Buttons: VoodooGPIO configures interrupt pads as inputs like Linux, so their level can be read; the button state is
   read from the pin once it is seen to change, an even number of edges at once is a whole press instead of none, and
   held buttons are released when going to sleep
+- A system sleep while SAM was still being brought up could leave the system without keyboard and touchpad until reboot;
+  requests from user space or IOHIDFamily during shutdown could dereference freed objects
 - Lunar Lake dropped (it was untested and had no GPIO driver)
 
 ## Changes in 1.3.0
