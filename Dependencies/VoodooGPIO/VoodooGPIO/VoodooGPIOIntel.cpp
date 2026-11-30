@@ -327,6 +327,15 @@ bool VoodooGPIOIntel::intel_gpio_irq_set_type(unsigned pin, unsigned type) {
     /* Pmode of zero makes sure pin is muxed into the GPIO controller logic */
     value &= ~(PADCFG0_RXEVCFG_MASK | PADCFG0_RXINV | PADCFG0_PMODE_MASK);
 
+    /*
+     * An interrupt is an input: enable RX and disable the TX buffer, like Linux'
+     * intel_gpio_set_gpio_mode(). Otherwise getPinStatus() reads the TX state of a pad the
+     * firmware left as an output, which never changes. Unlike Linux the IOxAPIC/SCI routing
+     * is left as the firmware set it, it may be how the system wakes up.
+     */
+    value &= ~PADCFG0_GPIORXDIS;
+    value |= PADCFG0_GPIOTXDIS;
+
     if ((type & IRQ_TYPE_EDGE_BOTH) == IRQ_TYPE_EDGE_BOTH) {
         value |= PADCFG0_RXEVCFG_EDGE_BOTH << PADCFG0_RXEVCFG_SHIFT;
     } else if (type & IRQ_TYPE_EDGE_FALLING) {

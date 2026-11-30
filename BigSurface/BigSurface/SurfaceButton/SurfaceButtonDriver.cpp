@@ -77,15 +77,16 @@ IOReturn SurfaceButtonDriver::getDeviceResources() {
 }
 
 void SurfaceButtonDriver::powerInterruptOccured(IOInterruptEventSource* src, int intCount) {
-    response(POWER_BUTTON_IDX, intCount % 2);
+    if (!awake)
+        return;
+    handleButton(POWER_BUTTON_IDX, intCount);
 }
 
 void SurfaceButtonDriver::volumeUpInterruptOccured(IOInterruptEventSource* src, int intCount) {
     if (!awake)
         return;
     stopInterrupt(VOLUME_DOWN_BUTTON_IDX);
-    bool button_status = gpio_controller->getPinStatus(gpio_pin[VOLUME_UP_BUTTON_IDX]);
-    response(VOLUME_UP_BUTTON_IDX, button_status);
+    handleButton(VOLUME_UP_BUTTON_IDX, intCount);
     startInterrupt(VOLUME_DOWN_BUTTON_IDX);
 }
 
@@ -93,23 +94,33 @@ void SurfaceButtonDriver::volumeDownInterruptOccured(IOInterruptEventSource* src
     if (!awake)
         return;
     stopInterrupt(VOLUME_UP_BUTTON_IDX);
-    bool button_status = gpio_controller->getPinStatus(gpio_pin[VOLUME_DOWN_BUTTON_IDX]);
-    response(VOLUME_DOWN_BUTTON_IDX, button_status);
+    handleButton(VOLUME_DOWN_BUTTON_IDX, intCount);
     startInterrupt(VOLUME_UP_BUTTON_IDX);
 }
 
-void SurfaceButtonDriver::response(int btn_idx, bool status) {
-    if (btn_idx >= BTN_CNT)
-        return;
-    
-    if (btn_idx == POWER_BUTTON_IDX) {
-        // mannually maintain the power button status(pin status always return true)
-        if (status)
-            btn_status[btn_idx] = !btn_status[btn_idx];
-    } else
-        btn_status[btn_idx] = status;
-    DBG_LOG("%s %s!", BTN_DESCRIPTION[btn_idx], btn_status[btn_idx]?"pressed":"released");
-    button_device->simulateKeyboardEvent(BTN_CMD_PAGE[btn_idx], BTN_CMD[btn_idx], btn_status[btn_idx]);
+/*
+ * Like Linux gpio_keys (soc_button_array: the MSHW0040 buttons are active low), the state is
+ * read from the pin. Some models were reported to read the same level all the time, so until a
+ * button has read both levels, every edge toggles its state instead. `edges` is the number of
+ * interrupts since the last run: an even number that ends where it started was a whole press
+ * (or release), which is reported too instead of being lost.
+ */
+void SurfaceButtonDriver::handleButton(int btn_idx, int edges) {
+    bool level = gpio_controller->getPinStatus(gpio_pin[btn_idx]);
+    levels_seen[btn_idx] |= level ? BIT(1) : BIT(0);
+    bool current = btn_status[btn_idx];
+    bool pressed = levels_seen[btn_idx] == (BIT(0) | BIT(1)) ? level : current ^ (edges & 1);
+
+    if (pressed == current && edges >= 2)
+        report(btn_idx, !current);
+    if (pressed != btn_status[btn_idx])
+        report(btn_idx, pressed);
+}
+
+void SurfaceButtonDriver::report(int btn_idx, bool pressed) {
+    btn_status[btn_idx] = pressed;
+    DBG_LOG("%s %s!", BTN_DESCRIPTION[btn_idx], pressed ? "pressed" : "released");
+    button_device->simulateKeyboardEvent(BTN_CMD_PAGE[btn_idx], BTN_CMD[btn_idx], pressed);
 }
 
 IOService *SurfaceButtonDriver::probe(IOService *provider, SInt32 *score){
@@ -187,6 +198,11 @@ IOReturn SurfaceButtonDriver::setPowerState(unsigned long whichState, IOService 
             stopInterrupt(POWER_BUTTON_IDX);
             stopInterrupt(VOLUME_UP_BUTTON_IDX);
             stopInterrupt(VOLUME_DOWN_BUTTON_IDX);
+            // Nothing stays held across sleep, e.g. the power button that put the system to sleep
+            for (int i = 0; i < BTN_CNT; i++) {
+                if (btn_status[i])
+                    report(i, false);
+            }
             DBG_LOG("Going to sleep");
             awake = false;
         }

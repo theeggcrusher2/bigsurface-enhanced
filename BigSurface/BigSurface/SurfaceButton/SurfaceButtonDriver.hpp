@@ -22,9 +22,9 @@
 #define VOLUME_UP_BUTTON_IDX    1
 #define VOLUME_DOWN_BUTTON_IDX  2
 
-const char *BTN_DESCRIPTION[BTN_CNT] = {"Power Button", "Volume Up Button", "Volume Down Button"};
-const UInt32 BTN_CMD[BTN_CNT] = {kHIDUsage_Csmr_Power, kHIDUsage_Csmr_VolumeIncrement, kHIDUsage_Csmr_VolumeDecrement};
-const UInt32 BTN_CMD_PAGE[BTN_CNT] = {kHIDPage_Consumer, kHIDPage_Consumer, kHIDPage_Consumer};
+static const char * const BTN_DESCRIPTION[BTN_CNT] = {"Power Button", "Volume Up Button", "Volume Down Button"};
+static const UInt32 BTN_CMD[BTN_CNT] = {kHIDUsage_Csmr_Power, kHIDUsage_Csmr_VolumeIncrement, kHIDUsage_Csmr_VolumeDecrement};
+static const UInt32 BTN_CMD_PAGE[BTN_CNT] = {kHIDPage_Consumer, kHIDPage_Consumer, kHIDPage_Consumer};
 
 class EXPORT SurfaceButtonDriver : public IOService {
     OSDeclareDefaultStructors(SurfaceButtonDriver);
@@ -38,6 +38,7 @@ private:
     
     bool    is_interrupt_started[BTN_CNT] = {false, false, false};
     bool    btn_status[BTN_CNT] = {false, false, false};
+    UInt8   levels_seen[BTN_CNT] = {0, 0, 0};   // BIT(0): read released, BIT(1): read pressed
     int     gpio_irq[BTN_CNT] = {0,0,0};
     UInt16  gpio_pin[BTN_CNT] = {0,0,0};
     bool    awake {false};    
@@ -60,7 +61,9 @@ private:
     
     void volumeDownInterruptOccured(IOInterruptEventSource* src, int intCount);
     
-    void response(int btn_idx, bool status);
+    void handleButton(int btn_idx, int edges);
+
+    void report(int btn_idx, bool pressed);
     
 public:
     IOReturn enableInterrupt(int source) override;
