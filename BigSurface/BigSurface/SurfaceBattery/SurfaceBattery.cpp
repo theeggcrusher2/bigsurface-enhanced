@@ -60,14 +60,17 @@ void SurfaceBattery::updateInfoExtended(OSArray *bix) {
     // Like Linux' sprw_battery_get_full_cap_safe()
     if (!bi.state.lastFullChargeCapacity || bi.state.lastFullChargeCapacity == BatteryInfo::ValueUnknown)
         bi.state.lastFullChargeCapacity = bi.designCapacity;
+    // Like Linux surface_battery (and VirtualSMC's ACPIBattery): model, serial, type and OEM info come from _BIX
     getStringFromArray(bix, BIXModelNumber, bi.deviceName, BatteryInfo::MaxStringLen);
     getStringFromArray(bix, BIXSerialNumber, bi.serial, BatteryInfo::MaxStringLen);
-//    getStringFromArray(bix, BIXBatteryType, bi.batteryType, BatteryInfo::MaxStringLen);
-//    getStringFromArray(bix, BIXOEMInformation, bi.manufacturer, BatteryInfo::MaxStringLen);
-    strncpy(bi.batteryType, "SurfaceBattery", BatteryInfo::MaxStringLen);
-    strncpy(bi.manufacturer, "XavierXia", BatteryInfo::MaxStringLen);
+    getStringFromArray(bix, BIXBatteryType, bi.batteryType, BatteryInfo::MaxStringLen);
+    getStringFromArray(bix, BIXOEMInformation, bi.manufacturer, BatteryInfo::MaxStringLen);
+    if (!bi.batteryType[0])
+        strlcpy(bi.batteryType, "LION", BatteryInfo::MaxStringLen);
+    if (!bi.manufacturer[0])
+        strlcpy(bi.manufacturer, "Microsoft", BatteryInfo::MaxStringLen);
 
-	bi.validateData(id);
+    bi.validateData(id);
     
     IOSimpleLockLock(batteryInfoLock);
     *batteryInfo = bi;
