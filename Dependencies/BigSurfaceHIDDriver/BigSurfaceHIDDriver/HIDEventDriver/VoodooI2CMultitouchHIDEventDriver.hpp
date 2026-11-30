@@ -30,6 +30,14 @@
 #define kHIDUsage_LengthUnitCentimeter  0x11
 #define kHIDUsage_LengthUnitInch        0x13
 
+// Message types defined by ApplePS2Keyboard, SurfaceHIDDriver sends kKeyboardKeyPressTime for the SAM keyboard
+enum {
+    // from keyboard to mouse/touchpad
+    kKeyboardSetTouchStatus = iokit_vendor_specific_msg(100),   // set disable/enable touchpad (data is bool*)
+    kKeyboardGetTouchStatus = iokit_vendor_specific_msg(101),   // get disable/enable touchpad (data is bool*)
+    kKeyboardKeyPressTime = iokit_vendor_specific_msg(110)      // notify of timestamp a non-modifier key was pressed (data is uint64_t*)
+};
+
 /* Implements an HID Event Driver for HID devices that expose a digitiser usage page.
  *
  * The members of this class are responsible for parsing, processing and interpreting digitiser-related HID objects.
@@ -224,6 +232,16 @@ class EXPORT VoodooI2CMultitouchHIDEventDriver : public IOHIDEventService {
      */
 
     bool start(IOService* provider) override;
+
+    /*
+     * Called by the keyboard driver (SurfaceHIDDriver, or ApplePS2Keyboard) to notify of keyboard interactions
+     * @type Custom message type in iokit_vendor_specific_msg range
+     * @provider Calling IOService
+     * @argument Optional argument as defined by message type
+     *
+     * @return kIOReturnSuccess if the message is processed
+     */
+    IOReturn message(UInt32 type, IOService* provider, void* argument) override;
     
     /*
      * Used to pass user preferences from user mode to the driver
@@ -251,6 +269,13 @@ class EXPORT VoodooI2CMultitouchHIDEventDriver : public IOHIDEventService {
 
     UInt64 max_after_typing = 500000000;
     UInt64 key_time = 0;
+
+    // Disable while typing like libinput: a touch that starts shortly after a key press is
+    // ignored until it is lifted, a touch that was already there carries on
+    bool typing_touch_ignored = false;
+    bool touch_forwarded = false;
+
+    bool frameHasContact(UInt8 contact_count);
     
     IOWorkLoop* work_loop;
     IOCommandGate* command_gate;

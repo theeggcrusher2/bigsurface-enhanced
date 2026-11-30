@@ -62,6 +62,7 @@ private:
     bool    legacy {false};
     bool    ready {false};
     
+    OSArray*                  kbd_keys {nullptr};   // non-modifier key elements of the keyboard
     IOBufferMemoryDescriptor* kbd_report {nullptr};
     IOBufferMemoryDescriptor* tpd_report {nullptr};
     SurfaceHIDReportQueue*    kbd_queue {nullptr};
@@ -74,6 +75,12 @@ private:
     bool enqueueReport(SurfaceHIDReportQueue *queue, UInt8 *buffer, UInt16 len);
 
     void deliverReports(SurfaceHIDReportQueue *queue, IOBufferMemoryDescriptor *report, SurfaceHIDDevice *device);
+
+    void collectKeyElements(OSArray *elements);
+
+    bool keyPressed(AbsoluteTime time);
+
+    void notifyKeyPressed(AbsoluteTime time);
     
     void eventReceived(SurfaceHIDNub *sender, SurfaceHIDDeviceType device, UInt8 *buffer, UInt16 len);
     

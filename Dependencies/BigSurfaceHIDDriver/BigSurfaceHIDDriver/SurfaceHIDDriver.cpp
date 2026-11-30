@@ -8,6 +8,7 @@
 
 #include "SurfaceHIDDriver.hpp"
 #include "SurfaceHIDDevice.hpp"
+#include "HIDEventDriver/VoodooI2CMultitouchHIDEventDriver.hpp"
 
 #define super IOService
 OSDefineMetaClassAndStructors(SurfaceHIDDriver, IOService)
@@ -84,7 +85,65 @@ void SurfaceHIDDriver::deliverReports(SurfaceHIDReportQueue *queue, IOBufferMemo
         // Keep the arrival time: VoodooInput derives the scroll and pointer speed from it
         if (device->handleReportWithTime(time, report) != kIOReturnSuccess)
             LOG("Handle %s report error!", device->device_name);
+        else if (device == keyboard && keyPressed(time))
+            notifyKeyPressed(time);
     }
+}
+
+void SurfaceHIDDriver::collectKeyElements(OSArray *elements) {
+    for (unsigned int i = 0; elements && i < elements->getCount(); i++) {
+        IOHIDElement *element = OSDynamicCast(IOHIDElement, elements->getObject(i));
+        if (!element)
+            continue;
+        if (element->getType() == kIOHIDElementTypeCollection) {
+            collectKeyElements(element->getChildElements());
+            continue;
+        }
+        // Modifiers do not count as typing (e.g. shift or command while clicking), like VoodooPS2
+        UInt32 usage = element->getUsage();
+        if (element->getUsagePage() == kHIDPage_KeyboardOrKeypad && usage >= kHIDUsage_KeyboardA &&
+            usage < kHIDUsage_KeyboardLeftControl && kbd_keys->getNextIndexOfObject(element, 0) == (unsigned int)-1)
+            kbd_keys->setObject(element);
+    }
+}
+
+bool SurfaceHIDDriver::keyPressed(AbsoluteTime time) {
+    // IOHIDDevice has just updated the elements of this report, with its time stamp
+    for (unsigned int i = 0; kbd_keys && i < kbd_keys->getCount(); i++) {
+        IOHIDElement *element = OSDynamicCast(IOHIDElement, kbd_keys->getObject(i));
+        if (!element)
+            continue;
+        AbsoluteTime stamp = element->getTimeStamp();
+        if (CMP_ABSOLUTETIME(&stamp, &time) == 0 && element->getValue() && !element->getValue(kIOHIDValueOptionsFlagPrevious))
+            return true;
+    }
+    return false;
+}
+
+void SurfaceHIDDriver::notifyKeyPressed(AbsoluteTime time) {
+    /*
+     * The touchpad ignores touches that start right after typing (QuietTimeAfterTyping). With a
+     * PS/2 keyboard VoodooPS2 tells it about key presses, the SAM keyboard does it here. The
+     * event driver is a client of the touchpad device's IOHIDInterface.
+     */
+    if (!touchpad)
+        return;
+    UInt64 ns;
+    absolutetime_to_nanoseconds(time, &ns);
+    OSIterator *interfaces = touchpad->getClientIterator();
+    if (!interfaces)
+        return;
+    while (IOService *interface = OSDynamicCast(IOService, interfaces->getNextObject())) {
+        OSIterator *clients = interface->getClientIterator();
+        if (!clients)
+            continue;
+        while (IOService *client = OSDynamicCast(IOService, clients->getNextObject())) {
+            if (OSDynamicCast(VoodooI2CMultitouchHIDEventDriver, client))
+                client->message(kKeyboardKeyPressTime, this, &ns);
+        }
+        clients->release();
+    }
+    interfaces->release();
 }
 
 void SurfaceHIDDriver::eventReceived(SurfaceHIDNub *sender, SurfaceHIDDeviceType device, UInt8 *buffer, UInt16 len) {
@@ -173,6 +232,9 @@ bool SurfaceHIDDriver::start(IOService *provider) {
         LOG("Could not start keyboard device");
         goto exit;
     }
+    kbd_keys = OSArray::withCapacity(64);
+    if (kbd_keys)
+        collectKeyElements(OSDynamicCast(OSArray, keyboard->getProperty(kIOHIDElementKey)));
     kbd_report = IOBufferMemoryDescriptor::withCapacity(SURFACE_HID_MAX_REPORT_LEN, kIODirectionNone);
     kbd_queue = createQueue();
     if (!kbd_report || !kbd_queue) {
@@ -268,6 +330,7 @@ void SurfaceHIDDriver::releaseResources() {
     
     OSSafeReleaseNULL(kbd_report);
     destroyQueue(&kbd_queue);
+    OSSafeReleaseNULL(kbd_keys);
     
     if (keyboard) {
         keyboard->stop(this);

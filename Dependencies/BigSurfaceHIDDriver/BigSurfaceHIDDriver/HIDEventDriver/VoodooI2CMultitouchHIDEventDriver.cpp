@@ -77,14 +77,6 @@ void VoodooI2CMultitouchHIDEventDriver::handleInterruptReport(AbsoluteTime times
         return;
     clock_get_uptime(&last_multi_touch_event);
 
-    UInt64 now_abs;
-    clock_get_uptime(&now_abs);
-    UInt64 now_ns;
-    absolutetime_to_nanoseconds(now_abs, &now_ns);
-    // Ignore touchpad interaction(s) shortly after typing
-    if (now_ns - key_time < max_after_typing)
-        return;
-
     if (digitiser.contact_count && digitiser.contact_count->getValue() != 0) {
         digitiser.current_contact_count = digitiser.contact_count->getValue();
         
@@ -99,17 +91,46 @@ void VoodooI2CMultitouchHIDEventDriver::handleInterruptReport(AbsoluteTime times
     handleDigitizerReport(timestamp, report_id);
 
     if (digitiser.current_report == digitiser.report_count) {
+        digitiser.report_count = 1;
+        digitiser.current_report = 1;
+
+        /*
+         * Upstream drops every report shortly after a key press, which also drops the report
+         * that lifts a finger: the engine then keeps a contact that is gone. Only touches that
+         * start while typing are ignored (palms), for as long as they last.
+         */
+        bool contact = frameHasContact(digitiser.current_contact_count);
+        if (typing_touch_ignored) {
+            typing_touch_ignored = contact;
+            return;
+        }
+        if (contact && !touch_forwarded && key_time) {
+            UInt64 now_ns;
+            absolutetime_to_nanoseconds(last_multi_touch_event, &now_ns);
+            if (now_ns - key_time < max_after_typing) {
+                typing_touch_ignored = true;
+                return;
+            }
+        }
+        touch_forwarded = contact;
+
         VoodooI2CMultitouchEvent event;
         event.contact_count = digitiser.current_contact_count;
         event.external_buttons = digitiser.external_buttons.value();
         event.transducers = digitiser.transducers;
 
         forwardReport(event, timestamp);
-        
-        digitiser.report_count = 1;
-        digitiser.current_report = 1;
     } else
         digitiser.current_report++;
+}
+
+bool VoodooI2CMultitouchHIDEventDriver::frameHasContact(UInt8 contact_count) {
+    for (UInt8 i = 0; i < contact_count && i < digitiser.transducers->getCount(); i++) {
+        VoodooI2CDigitiserTransducer* transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, digitiser.transducers->getObject(i));
+        if (transducer && transducer->tip_switch.value())
+            return true;
+    }
+    return digitiser.external_buttons.value() != 0;
 }
 
 void VoodooI2CMultitouchHIDEventDriver::handleDigitizerReport(AbsoluteTime timestamp, UInt32 report_id) {
@@ -728,6 +749,26 @@ bool VoodooI2CMultitouchHIDEventDriver::start(IOService* provider) {
 
 
     return true;
+}
+
+IOReturn VoodooI2CMultitouchHIDEventDriver::message(UInt32 type, IOService* provider, void* argument) {
+    if ((type == kKeyboardGetTouchStatus || type == kKeyboardSetTouchStatus || type == kKeyboardKeyPressTime) && !argument)
+        return kIOReturnBadArgument;
+    switch (type) {
+        case kKeyboardGetTouchStatus:
+            *(bool*)argument = !ignore_all;
+            return kIOReturnSuccess;
+        case kKeyboardSetTouchStatus:
+            // ignore_all is true when trackpad has been disabled
+            ignore_all = !*(bool*)argument;
+            return kIOReturnSuccess;
+        case kKeyboardKeyPressTime:
+            // Remember last time key was pressed, in nanoseconds of uptime
+            key_time = *(UInt64*)argument;
+            return kIOReturnSuccess;
+        default:
+            return super::message(type, provider, argument);
+    }
 }
 
 IOReturn VoodooI2CMultitouchHIDEventDriver::setProperties(OSObject * properties) {
