@@ -15,8 +15,24 @@
 #define BST_UPDATE_RETRY        5000    // after a failed read
 #define BST_ADAPTER_RECHECK     5000    // Linux' battery update quirk: re-read once after an adapter change
 
-#define THERMAL_UPDATE_INTERVAL     3000    // fan speed refresh, ms
-#define THERMAL_SENSOR_UPDATE_TICKS 10      // thermal sensors are refreshed every 10th fan refresh
+#define THERMAL_UPDATE_INTERVAL 3000    // fan speed refresh, and sensors while their SMC keys are read, ms
+#define THERMAL_SENSORS_IDLE    30000   // sensor refresh while nobody reads them, SAM also serves keyboard and touchpad
+#define THERMAL_KEYS_IN_USE     30000   // keys read this recently count as in use, ms
+
+#define FAN_MAX_RPM_DEFAULT     6000    // F0Mx until a faster speed is seen, SAM does not report the range
+
+/*
+ * Fan speed and thermal sensor readings served by the SMC keys. Written on the driver's work
+ * loop and read by VirtualSMC's key accesses; static because a submitted VirtualSMC plugin
+ * outlives the driver.
+ */
+struct SurfaceThermalState {
+    static constexpr size_t MaxSensors = SURFACE_TEMP_SENSOR_MAX;
+    _Atomic(UInt16) fanRPM;
+    _Atomic(UInt16) fanMaxRPM;
+    _Atomic(SInt16) temperature[MaxSensors];   // 0.1 degree Celsius, indexed by SAM sensor - 1
+    _Atomic(UInt64) lastKeyRead;                // uptime of the last fan/temperature key access
+};
 
 class EXPORT SurfaceBatteryDriver : public IOService {
 	OSDeclareDefaultStructors(SurfaceBatteryDriver)
@@ -67,6 +83,12 @@ class EXPORT SurfaceBatteryDriver : public IOService {
 	// Fan keys, only on models with a SAM controlled fan (Surface Laptop 5/6, Pro 9 and later)
 	static constexpr SMC_KEY KeyFNum = SMC_MAKE_IDENTIFIER('F','N','u','m');
 	static constexpr SMC_KEY KeyF0Ac(size_t i) { return SMC_MAKE_IDENTIFIER('F',KeyIndexes[i],'A','c'); }
+	static constexpr SMC_KEY KeyF0ID(size_t i) { return SMC_MAKE_IDENTIFIER('F',KeyIndexes[i],'I','D'); }
+	static constexpr SMC_KEY KeyF0Mn(size_t i) { return SMC_MAKE_IDENTIFIER('F',KeyIndexes[i],'M','n'); }
+	static constexpr SMC_KEY KeyF0Mx(size_t i) { return SMC_MAKE_IDENTIFIER('F',KeyIndexes[i],'M','x'); }
+
+	// SAM thermal sensors, "Thermal Zone n" in Stats and iSMC unless ThermalSensorKeys names another key
+	static constexpr SMC_KEY KeyTZ0C(size_t i) { return SMC_MAKE_IDENTIFIER('T','Z',KeyIndexes[i],'C'); }
 	
 	/**
 	 *  VirtualSMC service registration notifier
@@ -92,8 +114,10 @@ public:
 	
 	static bool vsmcNotificationHandler(void *sensors, void *refCon, IOService *vsmc, IONotifier *notifier);
 
-    /* Last fan speed read from SAM, served by the F0Ac SMC key */
-    static volatile UInt16 fan_rpm;
+    static SurfaceThermalState thermal;
+
+    /* Called by the fan and temperature keys, polling is faster while somebody reads them */
+    static void thermalKeyRead();
     
 private:
     IOWorkLoop*             work_loop {nullptr};
@@ -117,7 +141,7 @@ private:
     bool    adapter_recheck {false};
     bool    update_failed {false};
     bool    trip_point_set {false};
-    UInt32  thermal_ticks {0};
+    UInt64  thermal_last_update {0};    // uptime of the last sensor refresh
 
     void eventReceived(SurfaceBatteryNub *sender, SurfaceBatteryEventType type);
     
@@ -130,6 +154,10 @@ private:
     void pollThermalStatus(IOTimerEventSource* sender);
 
     void updateThermalSensors();
+
+    void addThermalKeys();
+
+    SMC_KEY thermalSensorKey(UInt8 sensor, const SMC_KEY *used, size_t used_count);
 
     void applyPerformanceMode();
 

@@ -127,6 +127,9 @@ public:
 
     const char *getTemperatureSensorName(UInt8 sensor) const;
 
+    /* Whether the battery temperature is known (a sensor named after the battery, or sensor 5 on older models) */
+    bool hasBatteryTemperature() const { return bat_temp_sensor != 0; }
+
     /*
      * sensor: sensor index, start with 1
      * temp: temperature in 0.1 Kelvin

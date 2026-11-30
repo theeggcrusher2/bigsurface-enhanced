@@ -50,7 +50,30 @@ class CHLC : public BatKey { protected: SMC_RESULT readAccess() override; };
 
 class BC1V : public BatIdxKey { using BatIdxKey::BatIdxKey; protected: SMC_RESULT readAccess() override; };
 
-class F0Ac : public BatKey { protected: SMC_RESULT readAccess() override; };
+/*
+ * Fan and thermal sensor keys (Surface Laptop 5/6, Pro 9 and later). SAM only reports the fan
+ * speed and the sensor temperatures, the fan cannot be controlled, so these keys are read-only.
+ */
+class F0Ac : public VirtualSMCValue { protected: SMC_RESULT readAccess() override; };
+class F0Mx : public VirtualSMCValue { protected: SMC_RESULT readAccess() override; };
+
+class ThermalSensorKey : public VirtualSMCValue {
+	size_t index;   // SAM sensor index - 1
+public:
+	ThermalSensorKey(size_t index) : index(index) {}
+protected:
+	SMC_RESULT readAccess() override;
+};
+
+/* F0ID: fan description, read by Macs Fan Control and Stats for the fan's name */
+struct SMCFanDescription {
+	UInt8 type;             // FAN_PWM_TACH
+	UInt8 zone;
+	UInt8 location;         // CENTER_MID_REAR
+	UInt8 reserved;
+	char  function[12];
+};
+static_assert(sizeof(SMCFanDescription) == 16, "Invalid F0ID size");
 
 //TODO: implement these
 // class D0IR : public BatKey { using BatKey::BatKey; protected: SMC_RESULT readAccess() override; };

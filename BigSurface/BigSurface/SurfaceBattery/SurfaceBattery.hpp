@@ -55,7 +55,7 @@ public:
 	 *  Actual constructor representing a real device with its own index and shared info struct
 	 */
 	SurfaceBattery(IOACPIPlatformDevice *device, SInt32 id, IOSimpleLock *lock, BatteryInfo *info) :
-        device(device), id(id), batteryInfoLock(lock), batteryInfo(info) {}
+        batteryInfoLock(lock), batteryInfo(info), device(device), id(id) {}
 	
 	/**
 	 * Calculate value for B0St SMC key and corresponding SMBus command

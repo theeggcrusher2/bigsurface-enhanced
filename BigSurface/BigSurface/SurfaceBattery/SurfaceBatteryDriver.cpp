@@ -15,7 +15,20 @@
 #define super IOService
 OSDefineMetaClassAndStructors(SurfaceBatteryDriver, IOService)
 
-volatile UInt16 SurfaceBatteryDriver::fan_rpm = 0;
+SurfaceThermalState SurfaceBatteryDriver::thermal {};
+
+static UInt64 msSince(UInt64 then) {
+    UInt64 now, ns;
+    clock_get_uptime(&now);
+    absolutetime_to_nanoseconds(now - then, &ns);
+    return ns / 1000000;
+}
+
+void SurfaceBatteryDriver::thermalKeyRead() {
+    UInt64 now;
+    clock_get_uptime(&now);
+    atomic_store_explicit(&thermal.lastKeyRead, now, memory_order_relaxed);
+}
 
 void SurfaceBatteryDriver::eventReceived(SurfaceBatteryNub *sender, SurfaceBatteryEventType type) {
     // Called on the SSH work loop, defer the actual work to ours; signals coalesce until it runs
@@ -131,22 +144,25 @@ void SurfaceBatteryDriver::updateThermalSensors() {
         return;
 
     OSDictionary *temps = OSDictionary::withCapacity(SURFACE_TEMP_SENSOR_MAX);
-    if (!temps)
-        return;
     for (UInt8 i = 1; i <= SURFACE_TEMP_SENSOR_MAX; i++) {
         const char *name = nub->getTemperatureSensorName(i);
         UInt16 dk;
-        if (!name || nub->getTemperature(i, &dk) != kIOReturnSuccess)
+        // One try: a sensor that does not answer keeps its last value until the next round
+        if (!name || nub->getTemperature(i, &dk, 1) != kIOReturnSuccess)
             continue;
-        // 0.1 Kelvin to 0.1 degree Celsius
-        OSNumber *value = OSNumber::withNumber((SInt64)dk - 2731, 32);
-        if (value) {
+        // 0.1 Kelvin to 0.1 degree Celsius, like Linux surface_temp
+        SInt16 dc = (SInt16)((SInt32)dk - 2731);
+        atomic_store_explicit(&thermal.temperature[i - 1], dc, memory_order_relaxed);
+        if (OSNumber *value = temps ? OSNumber::withNumber((SInt64)dc, 32) : nullptr) {
             temps->setObject(name, value);
             value->release();
         }
     }
-    setProperty("Temperatures (0.1 C)", temps);
-    temps->release();
+    clock_get_uptime(&thermal_last_update);
+    if (temps) {
+        setProperty("Temperatures (0.1 C)", temps);
+        temps->release();
+    }
 }
 
 void SurfaceBatteryDriver::pollThermalStatus(IOTimerEventSource *sender) {
@@ -155,13 +171,89 @@ void SurfaceBatteryDriver::pollThermalStatus(IOTimerEventSource *sender) {
 
     UInt16 rpm;
     if (nub->hasFan() && nub->getFanSpeed(&rpm) == kIOReturnSuccess) {
-        fan_rpm = rpm;
+        atomic_store_explicit(&thermal.fanRPM, rpm, memory_order_relaxed);
+        // SAM does not report the fan's range, so F0Mx grows with the fastest speed seen
+        if (rpm > atomic_load_explicit(&thermal.fanMaxRPM, memory_order_relaxed))
+            atomic_store_explicit(&thermal.fanMaxRPM, rpm, memory_order_relaxed);
         setProperty("Fan Speed (RPM)", rpm, 16);
     }
-    if (thermal_ticks++ % THERMAL_SENSOR_UPDATE_TICKS == 0)
+
+    // Sensors are refreshed with the fan while an app reads their keys, rarely otherwise
+    UInt64 last_read = atomic_load_explicit(&thermal.lastKeyRead, memory_order_relaxed);
+    bool in_use = last_read && msSince(last_read) < THERMAL_KEYS_IN_USE;
+    if (in_use || !thermal_last_update || msSince(thermal_last_update) >= THERMAL_SENSORS_IDLE)
         updateThermalSensors();
 
     thermal_timer->setTimeoutMS(THERMAL_UPDATE_INTERVAL);
+}
+
+SMC_KEY SurfaceBatteryDriver::thermalSensorKey(UInt8 sensor, const SMC_KEY *used, size_t used_count) {
+    /*
+     * The SAM sensors only have names like I_RTS1, their position is not known, so they are
+     * "Thermal Zone" keys by default. ThermalSensorKeys (sensor name -> 4 character key) maps
+     * them to other keys, e.g. ones an app shows by name.
+     */
+    SMC_KEY key = KeyTZ0C(sensor - 1);
+    OSDictionary *map = OSDynamicCast(OSDictionary, getProperty("ThermalSensorKeys"));
+    OSString *custom = map ? OSDynamicCast(OSString, map->getObject(nub->getTemperatureSensorName(sensor))) : nullptr;
+    if (custom) {
+        const char *k = custom->getCStringNoCopy();
+        if (custom->getLength() == 4 && k[0] == 'T')
+            key = SMC_MAKE_IDENTIFIER(k[0], k[1], k[2], k[3]);
+        else
+            LOG("Ignoring ThermalSensorKeys entry %s for %s, keys are 4 characters starting with T", k, nub->getTemperatureSensorName(sensor));
+    }
+    for (size_t i = 0; i < used_count; i++) {
+        if (used[i] == key) {
+            LOG("SMC key of thermal sensor %s is already used, leaving the sensor out", nub->getTemperatureSensorName(sensor));
+            return 0;
+        }
+    }
+    return key;
+}
+
+void SurfaceBatteryDriver::addThermalKeys() {
+    if (nub->hasFan()) {
+        // Like Linux surface_fan, only the speed is known; the range is a guess that grows (see F0Mx)
+        OSNumber *max = OSDynamicCast(OSNumber, getProperty("FanMaxRPM"));
+        atomic_store_explicit(&thermal.fanMaxRPM, max && max->unsigned16BitValue() ? max->unsigned16BitValue() : FAN_MAX_RPM_DEFAULT, memory_order_relaxed);
+
+        SMCFanDescription desc = {};
+        desc.zone = 1;
+        desc.location = 13;     // CENTER_MID_REAR
+        strlcpy(desc.function, "System Fan", sizeof(desc.function));
+        VirtualSMCAPI::addKey(KeyFNum, vsmcPlugin.data, VirtualSMCAPI::valueWithUint8(1, nullptr, SMC_KEY_ATTRIBUTE_CONST | SMC_KEY_ATTRIBUTE_READ));
+        VirtualSMCAPI::addKey(KeyF0Ac(0), vsmcPlugin.data, VirtualSMCAPI::valueWithFp(0, SmcKeyTypeFpe2, new F0Ac));
+        VirtualSMCAPI::addKey(KeyF0ID(0), vsmcPlugin.data, VirtualSMCAPI::valueWithData(reinterpret_cast<const SMC_DATA *>(&desc), sizeof(desc), SmcKeyTypeFds, nullptr, SMC_KEY_ATTRIBUTE_CONST | SMC_KEY_ATTRIBUTE_READ));
+        // The fan may stop when idle (Laptop 5), and SAM cannot be told a minimum
+        VirtualSMCAPI::addKey(KeyF0Mn(0), vsmcPlugin.data, VirtualSMCAPI::valueWithFp(0, SmcKeyTypeFpe2, nullptr, SMC_KEY_ATTRIBUTE_READ));
+        VirtualSMCAPI::addKey(KeyF0Mx(0), vsmcPlugin.data, VirtualSMCAPI::valueWithFp(0, SmcKeyTypeFpe2, new F0Mx));
+    }
+
+    UInt16 sensors = nub->getTemperatureSensors();
+    SMC_KEY used[SURFACE_TEMP_SENSOR_MAX];
+    size_t used_count = 0;
+    OSDictionary *keys = OSDictionary::withCapacity(SURFACE_TEMP_SENSOR_MAX);
+    for (UInt8 i = 1; i <= SURFACE_TEMP_SENSOR_MAX; i++) {
+        if (!(sensors & BIT(i - 1)))
+            continue;
+        SMC_KEY key = thermalSensorKey(i, used, used_count);
+        if (!key)
+            continue;
+        used[used_count++] = key;
+        VirtualSMCAPI::addKey(key, vsmcPlugin.data, VirtualSMCAPI::valueWithSp(0, SmcKeyTypeSp78, new ThermalSensorKey(i - 1)));
+        // Shows which SMC key carries which sensor
+        // SMC_MAKE_IDENTIFIER keeps the first character in the lowest byte
+        char name[5] = {(char)key, (char)(key >> 8), (char)(key >> 16), (char)(key >> 24), '\0'};
+        if (OSString *value = keys ? OSString::withCString(name) : nullptr) {
+            keys->setObject(nub->getTemperatureSensorName(i), value);
+            value->release();
+        }
+    }
+    if (keys) {
+        setProperty("Thermal Sensor SMC Keys", keys);
+        keys->release();
+    }
 }
 
 void SurfaceBatteryDriver::applyPerformanceMode() {
@@ -273,9 +365,12 @@ bool SurfaceBatteryDriver::start(IOService *provider) {
 		VirtualSMCAPI::addKey(KeyB0RM(i), vsmcPlugin.data, VirtualSMCAPI::valueWithUint16(2000, new B0RM(i), SMC_KEY_ATTRIBUTE_PRIVATE_WRITE|SMC_KEY_ATTRIBUTE_WRITE|SMC_KEY_ATTRIBUTE_READ));
 		VirtualSMCAPI::addKey(KeyB0St(i), vsmcPlugin.data, VirtualSMCAPI::valueWithData(nullptr, 2, SmcKeyTypeHex, new B0St(i), SMC_KEY_ATTRIBUTE_PRIVATE_WRITE|SMC_KEY_ATTRIBUTE_WRITE|SMC_KEY_ATTRIBUTE_READ));
 		VirtualSMCAPI::addKey(KeyB0TF(i), vsmcPlugin.data, VirtualSMCAPI::valueWithUint16(0, new B0TF(i)));
-		VirtualSMCAPI::addKey(KeyTB0T(i+1), vsmcPlugin.data, VirtualSMCAPI::valueWithSp(0, SmcKeyTypeSp78, new TB0T(i)));
-        if (i == 0)
-            VirtualSMCAPI::addKey(KeyTB0T(0), vsmcPlugin.data, VirtualSMCAPI::valueWithSp(0, SmcKeyTypeSp78, new TB0T(0)));
+		// Only with a battery temperature: otherwise apps would show a battery at 0 C
+		if (nub->hasBatteryTemperature()) {
+			VirtualSMCAPI::addKey(KeyTB0T(i+1), vsmcPlugin.data, VirtualSMCAPI::valueWithSp(0, SmcKeyTypeSp78, new TB0T(i)));
+			if (i == 0)
+				VirtualSMCAPI::addKey(KeyTB0T(0), vsmcPlugin.data, VirtualSMCAPI::valueWithSp(0, SmcKeyTypeSp78, new TB0T(0)));
+		}
 	}
 
 	VirtualSMCAPI::addKey(KeyBATP, vsmcPlugin.data, VirtualSMCAPI::valueWithFlag(true, new BATP));
@@ -294,10 +389,7 @@ bool SurfaceBatteryDriver::start(IOService *provider) {
         VirtualSMCAPI::addKey(KeyBC1V(i+1), vsmcPlugin.data, VirtualSMCAPI::valueWithUint16(defaultBatteryCellVoltage, new BC1V(i)));
     }
 
-    if (nub->hasFan()) {
-        VirtualSMCAPI::addKey(KeyFNum, vsmcPlugin.data, VirtualSMCAPI::valueWithUint8(1, nullptr, SMC_KEY_ATTRIBUTE_CONST | SMC_KEY_ATTRIBUTE_READ));
-        VirtualSMCAPI::addKey(KeyF0Ac(0), vsmcPlugin.data, VirtualSMCAPI::valueWithFp(0, SmcKeyTypeFpe2, new F0Ac));
-    }
+    addThermalKeys();
 
 	qsort(const_cast<VirtualSMCKeyValue *>(vsmcPlugin.data.data()), vsmcPlugin.data.size(), sizeof(VirtualSMCKeyValue), VirtualSMCKeyValue::compare);
 

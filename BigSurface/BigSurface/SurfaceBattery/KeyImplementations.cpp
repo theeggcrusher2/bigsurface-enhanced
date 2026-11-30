@@ -246,6 +246,19 @@ SMC_RESULT BC1V::readAccess() {
 }
 
 SMC_RESULT F0Ac::readAccess() {
-	*reinterpret_cast<UInt16 *>(data) = VirtualSMCAPI::encodeIntFp(SmcKeyTypeFpe2, SurfaceBatteryDriver::fan_rpm);
+	SurfaceBatteryDriver::thermalKeyRead();
+	*reinterpret_cast<UInt16 *>(data) = VirtualSMCAPI::encodeIntFp(SmcKeyTypeFpe2, atomic_load_explicit(&SurfaceBatteryDriver::thermal.fanRPM, memory_order_relaxed));
+	return SmcSuccess;
+}
+
+SMC_RESULT F0Mx::readAccess() {
+	*reinterpret_cast<UInt16 *>(data) = VirtualSMCAPI::encodeIntFp(SmcKeyTypeFpe2, atomic_load_explicit(&SurfaceBatteryDriver::thermal.fanMaxRPM, memory_order_relaxed));
+	return SmcSuccess;
+}
+
+SMC_RESULT ThermalSensorKey::readAccess() {
+	SurfaceBatteryDriver::thermalKeyRead();
+	SInt16 decidegrees = atomic_load_explicit(&SurfaceBatteryDriver::thermal.temperature[index], memory_order_relaxed);
+	*reinterpret_cast<UInt16 *>(data) = VirtualSMCAPI::encodeSp(SmcKeyTypeSp78, decidegrees / 10.0);
 	return SmcSuccess;
 }
