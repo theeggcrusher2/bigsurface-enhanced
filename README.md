@@ -13,14 +13,21 @@ You will need to first **DELETE** all the original **VoodooI2C** kexts including
 BigSurface bundles its own copies of VoodooGPIO (`org.coolstar.VoodooGPIO`) and VoodooSerial
 (I2C + UART). Do not load another VoodooGPIO next to it.
 
-### Surface Laptop 5: add the ACPI table
-The firmware defines the Surface devices (`MSHW0084` for SAM, `MSHW0350` for the platform hub, `MSHW0040` for the
-buttons) in an SSDT with the OEM table id `SsdtSurf`, which is not present when macOS boots through OpenCore. Without it
-BigSurface has nothing to attach to and does not load. Add [`ACPI/SSDT-SURFACE-LAPTOP5.aml`](ACPI/SSDT-SURFACE-LAPTOP5.aml)
-under `ACPI → Add`. It re-creates these devices for macOS only and keeps each one off when the firmware's device exists.
-It replaces `SSDT-SAM.aml` from BigSurfacePlus (use one of the two). Other models need their own values: copy the `_CRS`
-of `MSHW0084`, the `_HID` of the platform hub and the `_CRS` of `MSHW0040` from their `SsdtSurf` (dump it from Linux with
-`acpidump`), see the source [`ACPI/SSDT-SURFACE-LAPTOP5.dsl`](ACPI/SSDT-SURFACE-LAPTOP5.dsl).
+### Newer models: check that macOS sees the Surface devices
+The firmware defines the Surface devices (`MSHW0084` for SAM, the platform hub such as `MSHW0350`, `MSHW0040` for the
+buttons) in an SSDT with the OEM table id `SsdtSurf`. On the Surface Laptop 5 that table is not present when macOS boots
+through OpenCore, so BigSurface has nothing to attach to and does not load. Check with
+`ioreg -lw0 | grep -o '"name" = <"MSHW[0-9]*">' | sort -u`; if `MSHW0084` is missing:
+
+- **Surface Laptop 5:** add [`ACPI/SSDT-SURFACE-LAPTOP5.aml`](ACPI/SSDT-SURFACE-LAPTOP5.aml) under `ACPI → Add`. It
+  re-creates these devices for macOS only and keeps each one off when the firmware's device exists. It replaces
+  `SSDT-SAM.aml` from BigSurfacePlus (use one of the two).
+- **Other models:** start from [`ACPI/SSDT-SURFACE-LAPTOP5.dsl`](ACPI/SSDT-SURFACE-LAPTOP5.dsl) and put in your own
+  values. In Linux, dump the tables with `sudo acpidump -b`, decompile them with `iasl -d *.dat` and open the SSDT
+  that contains `MSHW0084`. Copy the `UartSerialBusV2` and `GpioInt` resources of `MSHW0084` and the `_CRS` of
+  `MSHW0040`. The baud rate in the firmware's `UartSerialBusV2` is a placeholder that `_INI` overwrites, take it from
+  `PSBR` (usually `0x003D0900`, 4 Mbaud) instead. The platform hub's id is in
+  `cat /sys/bus/acpi/devices/MSHW*/hid`.
 
 ## Which Surface series are supported ?
 The Surface Aggregator Module (SAM) is reached through an Intel LPSS UART. Check the UART device id in Windows
@@ -33,6 +40,7 @@ The Surface Aggregator Module (SAM) is reached through an Intel LPSS UART. Check
 | Tiger Lake | `a0a8` `a0a9` `a0c7` `a0da`–`a0dd`, TGL-H `43a7`–`43a9` `43da` | Surface Laptop 4 (Intel), Pro 7+, Pro 8, Laptop Go 2, Laptop Studio |
 | Alder Lake / Raptor Lake | `51a8` `51a9` `51c7`, `54a8` `54a9` `54c7`, `7aa8` `7aa9` `7adc` `7afe`, `7a28` `7a29` `7a5c` `7a7e` | Surface Laptop 5, Pro 9, Laptop Go 3, Laptop Studio 2 |
 | Meteor Lake | `7e25` `7e26` `7e52` | Surface Laptop 6, Pro 10 |
+| Lunar Lake | `a825` `a826` `a852` | Surface Pro 11 (Intel), untested; no GPIO driver yet, so no buttons or SAM wake-up |
 
 Cannon Lake and Comet Lake UARTs are matched as well. The UART input clock (120 MHz up to Ice Lake, 100 MHz from Tiger Lake on)
 is set per platform and the clock divider is computed from the baud rate in the ACPI `UartSerialBusV2` descriptor. When a
@@ -100,7 +108,6 @@ These properties can be changed in the IOKit personalities of `BigSurface.kext/C
 | Personality | Property | Default | Meaning |
 |---|---|---|---|
 | Surface Battery | `PerformanceMode` | 1 | Platform profile, see above |
-| Surface Serial Hub | `NubPublishDelay` | 0 | Optional delay in ms before the battery and HID devices are published after SAM is up |
 | Surface Serial Hub | `SAMFeatures` | (detected) | Override the optional SAM functions of unknown models, a sum of: `0x01` battery, `0x02` performance mode, `0x04` fan profile, `0x08` fan speed, `0x10` thermal sensors, `0x20` legacy keyboard (Laptop 1/2). A Laptop 5 is `0x1F` |
 
 In `VoodooSerial.kext/Contents/Info.plist`, `UARTPolling` (boolean) on the UART personality makes the UART polled instead of

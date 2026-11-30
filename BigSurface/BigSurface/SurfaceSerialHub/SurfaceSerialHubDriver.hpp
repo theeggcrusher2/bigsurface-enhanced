@@ -50,7 +50,6 @@ enum SurfaceSAMFeature : UInt32 {
 #define SSH_PACKET_TIMEOUT      3000                // ms a request may wait in the queue and for its ACK
 #define SSH_RESPONSE_TIMEOUT    1000                // ms after the ACK until a request without response fails
 #define SSH_REQUEST_TRIES       3                   // attempts for a request that timed out
-#define SSH_NUB_PUBLISH_DELAY   0                   // ms after SAM is up, overridable with "NubPublishDelay"
 
 class EXPORT SurfaceSerialHubClient : public IOService {
     OSDeclareAbstractStructors(SurfaceSerialHubClient);
@@ -191,7 +190,6 @@ private:
 
     IOWorkLoop*             work_loop {nullptr};
     IOCommandGate*          command_gate {nullptr};
-    IOTimerEventSource*     publish_timer {nullptr};
     IOTimerEventSource*     retransmit_timer {nullptr};
     IOTimerEventSource*     restore_timer {nullptr};
     IOTimerEventSource*     bringup_timer {nullptr};
@@ -206,7 +204,6 @@ private:
     SurfaceHIDNub*          hid_nub {nullptr};
 
     bool            awake {true};       // changed under rx_fifo_lock
-    bool            publishing {false};
     bool            bringing_up {false};
     bool            sam_up {false};
     bool            pm_ready {false};
@@ -289,7 +286,7 @@ private:
 
     IOReturn notifySAM(UInt8 cid, const char *what);
 
-    void publishNubs(IOTimerEventSource *sender);
+    void publishNubs();
 
     bool uartPublished(void *refCon, IOService *service, IONotifier *notifier);
 

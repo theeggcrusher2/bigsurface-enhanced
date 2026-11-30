@@ -774,13 +774,6 @@ bool SurfaceSerialHubDriver::start(IOService *provider) {
     }
     work_loop->addEventSource(restore_timer);
 
-    publish_timer = IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &SurfaceSerialHubDriver::publishNubs));
-    if (!publish_timer) {
-        LOG("Could not create timer for publishing nubs!");
-        goto exit;
-    }
-    work_loop->addEventSource(publish_timer);
-
     // Runs bringUp() on a thread call with the gate held, see uartPublished()
     bringup_timer = IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &SurfaceSerialHubDriver::bringUp));
     if (!bringup_timer) {
@@ -895,7 +888,6 @@ void SurfaceSerialHubDriver::setupGPIOInterrupt() {
 void SurfaceSerialHubDriver::bringUp(IOTimerEventSource *sender) {
     // Thread call with the gate held; requests below drop it while they wait for SAM
     UInt32 version;
-    OSNumber *delay;
     if (stopping || sam_up || bringing_up || !uart_controller)
         return;
     bringing_up = true;
@@ -926,15 +918,11 @@ void SurfaceSerialHubDriver::bringUp(IOTimerEventSource *sender) {
     registerPowerDriver(this, myIOPMPowerStates, kIOPMNumberPowerStates);
     pm_ready = true;
     sam_up = true;
-    bringing_up = false;
-    command_gate->commandWakeup(&publishing);   // beginStopGated() waits on it
 
     // Like Linux, the client devices are published as soon as SAM answers
-    delay = OSDynamicCast(OSNumber, getProperty("NubPublishDelay"));
-    if (delay && delay->unsigned32BitValue())
-        publish_timer->setTimeoutMS(delay->unsigned32BitValue());
-    else
-        publishNubs(nullptr);
+    publishNubs();
+    bringing_up = false;
+    command_gate->commandWakeup(&bringing_up);  // beginStopGated() waits on it
     return;
 
 exit_connected:
@@ -946,15 +934,15 @@ exit:
     flushGated();       // no packet or retransmission may be left for the UART we drop
     OSSafeReleaseNULL(uart_controller);
     bringing_up = false;
-    command_gate->commandWakeup(&publishing);   // beginStopGated() waits on it
+    command_gate->commandWakeup(&bringing_up);  // beginStopGated() waits on it
 }
 
 IOReturn SurfaceSerialHubDriver::beginStopGated() {
-    // The nubs are started by hand, so IOKit does not serialise that with our termination:
-    // let a running bring-up or publication finish first.
+    // The nubs are started by hand during bring-up, so IOKit does not serialise that with
+    // our termination: let a running bring-up finish first.
     stopping = true;
-    while (publishing || bringing_up)
-        command_gate->commandSleep(&publishing, THREAD_UNINT);
+    while (bringing_up)
+        command_gate->commandSleep(&bringing_up, THREAD_UNINT);
     return kIOReturnSuccess;
 }
 
@@ -970,7 +958,6 @@ void SurfaceSerialHubDriver::stop(IOService *provider) {
     }
     command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::beginStopGated));
     bringup_timer->cancelTimeout();
-    publish_timer->cancelTimeout();
     restore_timer->cancelTimeout();
     if (sam_up && awake) {
         notifySAM(SSH_CID_SAM_DISPLAY_OFF, "display-off");
@@ -1099,12 +1086,6 @@ void SurfaceSerialHubDriver::releaseResources() {
         work_loop->removeEventSource(gpio_interrupt);
         OSSafeReleaseNULL(gpio_interrupt);
     }
-    if (publish_timer) {
-        publish_timer->cancelTimeout();
-        publish_timer->disable();
-        work_loop->removeEventSource(publish_timer);
-        OSSafeReleaseNULL(publish_timer);
-    }
     if (bringup_timer) {
         bringup_timer->cancelTimeout();
         bringup_timer->disable();
@@ -1205,11 +1186,10 @@ void SurfaceSerialHubDriver::detectFeatures() {
     setProperty("SAM Features", features, 32);
 }
 
-void SurfaceSerialHubDriver::publishNubs(IOTimerEventSource *sender) {
-    // Runs with the gate held; the nubs' start() drops it while waiting for SAM
+void SurfaceSerialHubDriver::publishNubs() {
+    // Part of bringUp(), with the gate held; the nubs' start() drops it while waiting for SAM
     if (stopping)
         return;
-    publishing = true;
 
     SurfaceBatteryNub *battery = OSTypeAlloc(SurfaceBatteryNub);
     if (!battery || !battery->init() || !battery->attach(this)) {
@@ -1240,9 +1220,6 @@ void SurfaceSerialHubDriver::publishNubs(IOTimerEventSource *sender) {
         }
         hid_nub = hid;
     }
-
-    publishing = false;
-    command_gate->commandWakeup(&publishing);
 }
 
 #pragma mark - GPIO wake interrupt

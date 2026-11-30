@@ -107,6 +107,27 @@
 			<key>IOProviderClass</key>
 			<string>IOPCIDevice</string>
 		</dict>
+		<key>VoodooI2CPCILunarLakeController</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>I2CClkRate</key>
+			<integer>100000000</integer>
+			<key>I2CSclFallingTimeNs</key>
+			<integer>208</integer>
+			<key>I2CSdaFallingTimeNs</key>
+			<integer>171</integer>
+			<key>I2CSdaHoldTimeNs</key>
+			<integer>42</integer>
+			<key>IOClass</key>
+			<string>VoodooI2CPCIController</string>
+			<key>IOPCIMatch</key>
+			<string>0xa8788086&amp;0xFFFCFFFF 0xa8508086 0xa8518086</string>
+			<key>IOProbeScore</key>
+			<integer>9999</integer>
+			<key>IOProviderClass</key>
+			<string>IOPCIDevice</string>
+		</dict>
 		<key>VoodooI2CPCIMeteorLakeController</key>
 		<dict>
 			<key>CFBundleIdentifier</key>
@@ -263,6 +284,21 @@
 			<string>IOPCIDevice</string>
 			<key>UARTClkRate</key>
 			<integer>120000000</integer>
+		</dict>
+		<key>VoodooUARTLunarLakeController</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>IOClass</key>
+			<string>VoodooUARTController</string>
+			<key>IOPCIMatch</key>
+			<string>0xa8258086 0xa8268086 0xa8528086</string>
+			<key>IOProbeScore</key>
+			<integer>400</integer>
+			<key>IOProviderClass</key>
+			<string>IOPCIDevice</string>
+			<key>UARTClkRate</key>
+			<integer>100000000</integer>
 		</dict>
 		<key>VoodooUARTMeteorLakeController</key>
 		<dict>
