@@ -130,8 +130,9 @@ public:
     /*
      * sensor: sensor index, start with 1
      * temp: temperature in 0.1 Kelvin
+     * tries: attempts if SAM does not answer in time
      */
-    IOReturn getTemperature(UInt8 sensor, UInt16 *temp);
+    IOReturn getTemperature(UInt8 sensor, UInt16 *temp, UInt8 tries = SSH_REQUEST_TRIES);
 
     /* Build the OSArray consumed by BatteryManager from raw _BIX data */
     static OSArray *createBIXArray(const SurfaceBatteryBIX *bix);

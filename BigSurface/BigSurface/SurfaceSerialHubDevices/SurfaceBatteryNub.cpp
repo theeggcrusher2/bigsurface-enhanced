@@ -297,9 +297,9 @@ IOReturn SurfaceBatteryNub::getFanSpeed(UInt16 *rpm) {
     return ret;
 }
 
-IOReturn SurfaceBatteryNub::getTemperature(UInt8 sensor, UInt16 *temp) {
+IOReturn SurfaceBatteryNub::getTemperature(UInt8 sensor, UInt16 *temp, UInt8 tries) {
     UInt16 value = 0, received = 0;
-    IOReturn ret = ssh->getResponse(SSH_TC_TMP, SSH_TID_PRIMARY, sensor, SSH_CID_TMP_SENSOR, nullptr, 0, true, reinterpret_cast<UInt8 *>(&value), sizeof(value), &received);
+    IOReturn ret = ssh->getResponse(SSH_TC_TMP, SSH_TID_PRIMARY, sensor, SSH_CID_TMP_SENSOR, nullptr, 0, true, reinterpret_cast<UInt8 *>(&value), sizeof(value), &received, tries);
     if (ret != kIOReturnSuccess)
         return ret;
     if (received < sizeof(value))
@@ -350,9 +350,9 @@ void SurfaceBatteryNub::probeTemperatureSensors() {
         strlcpy(temp_sensor_names[i], rsp.name, SURFACE_TEMP_SENSOR_NAME_LEN);
         if (!temp_sensor_names[i][0])
             snprintf(temp_sensor_names[i], SURFACE_TEMP_SENSOR_NAME_LEN, "Sensor %d", i + 1);
-        // Some reported sensors never return a value (the virtual VTS ones on the Laptop 5)
+        // Some reported sensors never return a value (the virtual VTS ones on the Laptop 5), one try is enough
         UInt16 value;
-        if (getTemperature(i + 1, &value) != kIOReturnSuccess) {
+        if (getTemperature(i + 1, &value, 1) != kIOReturnSuccess) {
             DBG_LOG("Thermal sensor %d (%s) is not readable, skipping it", i + 1, temp_sensor_names[i]);
             sensors &= ~BIT(i);
             continue;

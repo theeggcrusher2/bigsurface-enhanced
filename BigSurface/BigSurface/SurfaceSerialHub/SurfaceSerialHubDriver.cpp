@@ -359,7 +359,7 @@ UInt16 SurfaceSerialHubDriver::sendCommand(UInt8 tc, UInt8 tid, UInt8 iid, UInt8
     return rq.rqid;
 }
 
-IOReturn SurfaceSerialHubDriver::getResponse(UInt8 tc, UInt8 tid, UInt8 iid, UInt8 cid, UInt8 *payload, UInt16 payload_len, bool seq, UInt8 *buffer, UInt16 buffer_len, UInt16 *received_len) {
+IOReturn SurfaceSerialHubDriver::getResponse(UInt8 tc, UInt8 tid, UInt8 iid, UInt8 cid, UInt8 *payload, UInt16 payload_len, bool seq, UInt8 *buffer, UInt16 buffer_len, UInt16 *received_len, UInt8 tries) {
     Request rq = {};
     rq.tc = tc;
     rq.tid = tid;
@@ -374,10 +374,10 @@ IOReturn SurfaceSerialHubDriver::getResponse(UInt8 tc, UInt8 tid, UInt8 iid, UIn
 
     // Retry on timeouts like Linux' ssam_retry(), every request sent through here is a query
     IOReturn ret = kIOReturnTimeout;
-    for (int tries = 0; tries < SSH_REQUEST_TRIES && ret == kIOReturnTimeout; tries++) {
+    for (int try_no = 1; try_no <= tries && ret == kIOReturnTimeout; try_no++) {
         ret = command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &SurfaceSerialHubDriver::submitRequestGated), &rq);
         if (ret == kIOReturnTimeout)
-            LOG("Timeout waiting for response to tc %x, tid %x, iid %x, cid %x (try %d)", tc, tid, iid, cid, tries + 1);
+            LOG("Timeout waiting for response to tc %x, tid %x, iid %x, cid %x (try %d of %d)", tc, tid, iid, cid, try_no, tries);
     }
     if (ret != kIOReturnSuccess)
         return ret;
@@ -1237,36 +1237,37 @@ void SurfaceSerialHubDriver::publishNubs() {
     // Part of bringUp(), with the gate held; the nubs' start() drops it while waiting for SAM
     if (stopping)
         return;
-    // Only where SAM has a keyboard: elsewhere its requests would just time out
-    bool want_hid = hasFeature(SurfaceSAMFeatureHIDKeyboard) || hasFeature(SurfaceSAMFeatureLegacyKeyboard);
 
-    SurfaceBatteryNub *battery = OSTypeAlloc(SurfaceBatteryNub);
-    if (!battery || !battery->init() || !battery->attach(this)) {
-        LOG("Failed to init Surface Battery nub!");
-        OSSafeReleaseNULL(battery);
-    } else {
-        if (!battery->start(this)) {
-            LOG("Failed to attach Surface Battery nub!");
-            battery->detach(this);
-            OSSafeReleaseNULL(battery);
-        } else
-            DBG_LOG("Surface Battery nub published!");
-    }
-    battery_nub = battery;  // terminated in releaseResources() even if we are stopping now
-
-    if (!stopping && want_hid) {
+    /*
+     * Keyboard and touchpad first: the battery nub probes the thermal sensors, and sensors
+     * that SAM lists but never answers for cost a response timeout each. Only where SAM has a
+     * keyboard, elsewhere its requests would just time out.
+     */
+    if (hasFeature(SurfaceSAMFeatureHIDKeyboard) || hasFeature(SurfaceSAMFeatureLegacyKeyboard)) {
         SurfaceHIDNub *hid = OSTypeAlloc(SurfaceHIDNub);
         if (!hid || !hid->init() || !hid->attach(this)) {
             LOG("Failed to init Surface HID nub!");
             OSSafeReleaseNULL(hid);
-        } else {
-            if (!hid->start(this)) {
-                LOG("Failed to attach Surface HID nub! Ignore this if you don't need HID nub");
-                hid->detach(this);
-                OSSafeReleaseNULL(hid);
-            } else
-                DBG_LOG("Surface HID nub published!");
-        }
-        hid_nub = hid;
+        } else if (!hid->start(this)) {
+            LOG("Failed to start Surface HID nub, no SAM keyboard");
+            hid->detach(this);
+            OSSafeReleaseNULL(hid);
+        } else
+            DBG_LOG("Surface HID nub published!");
+        hid_nub = hid;  // terminated in releaseResources() even if we are stopping now
     }
+
+    if (stopping)
+        return;
+    SurfaceBatteryNub *battery = OSTypeAlloc(SurfaceBatteryNub);
+    if (!battery || !battery->init() || !battery->attach(this)) {
+        LOG("Failed to init Surface Battery nub!");
+        OSSafeReleaseNULL(battery);
+    } else if (!battery->start(this)) {
+        LOG("Failed to start Surface Battery nub!");
+        battery->detach(this);
+        OSSafeReleaseNULL(battery);
+    } else
+        DBG_LOG("Surface Battery nub published!");
+    battery_nub = battery;
 }

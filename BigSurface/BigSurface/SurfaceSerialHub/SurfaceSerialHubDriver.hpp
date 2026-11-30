@@ -84,9 +84,11 @@ public:
     /*
      * Send a command and wait for its response. The response is copied into buffer
      * (truncated to buffer_len); its actual length is returned in received_len if given.
+     * A request that times out is sent again up to `tries` times in total, like Linux'
+     * ssam_retry(); probes of things that may not exist can ask for a single try.
      * Must not be called from SurfaceSerialHubClient::eventReceived().
      */
-    IOReturn getResponse(UInt8 tc, UInt8 tid, UInt8 iid, UInt8 cid, UInt8 *payload, UInt16 payload_len, bool seq, UInt8 *buffer, UInt16 buffer_len, UInt16 *received_len = nullptr);
+    IOReturn getResponse(UInt8 tc, UInt8 tid, UInt8 iid, UInt8 cid, UInt8 *payload, UInt16 payload_len, bool seq, UInt8 *buffer, UInt16 buffer_len, UInt16 *received_len = nullptr, UInt8 tries = SSH_REQUEST_TRIES);
 
     /*
      * Enable the events of a target category/instance and deliver them to client.
