@@ -12,7 +12,7 @@ BatteryManager *BatteryManager::instance = nullptr;
 OSDefineMetaClassAndStructors(BatteryManager, OSObject)
 
 void BatteryInfo::validateData(SInt32 id) {
-	if (!state.designVoltage)
+	if (!state.designVoltage || state.designVoltage == ValueUnknown)
 		state.designVoltage = DummyVoltage;
 	if (state.powerUnitIsWatt) {
 		auto mV = state.designVoltage;

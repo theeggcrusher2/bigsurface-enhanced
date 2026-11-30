@@ -145,6 +145,7 @@ private:
     UInt8   bat_temp_sensor {0};        // sensor with the battery temperature, 0 if none
     UInt8   bat_temp_failures {0};
     bool    sta_warned {false};
+    bool    sta_ok {false};
     char    temp_sensor_names[SURFACE_TEMP_SENSOR_MAX][SURFACE_TEMP_SENSOR_NAME_LEN];
 
     void probeTemperatureSensors();

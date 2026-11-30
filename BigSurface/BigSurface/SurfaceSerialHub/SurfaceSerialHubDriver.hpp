@@ -51,9 +51,10 @@ enum SurfaceSAMFeature : UInt32 {
 #define SSH_ACK_TIMEOUT         1000                // ms until an un-ACKed packet is resent
 #define SSH_MAX_PACKET_TRIES    3
 #define SSH_RESPONSE_TIMEOUT    3000                // ms after the ACK until a request without response fails
-#define SSH_MAX_PENDING         3                   // requests waiting for a response at a time
+#define SSH_MAX_PENDING         3                   // requests waiting for a response (or ACK) at a time
 #define SSH_REQUEST_TRIES       3                   // attempts for a request that timed out
-#define SSH_PACKET_TIMEOUT      ((SSH_MAX_PACKET_TRIES + 2) * SSH_ACK_TIMEOUT)  // backstop for queue + ACK
+#define SSH_PACKET_TIMEOUT      ((SSH_MAX_PACKET_TRIES + 2) * SSH_ACK_TIMEOUT)  // backstop for the ACK, from the first send
+#define SSH_TX_QUEUE_TIMEOUT    (SSH_MAX_PENDING * SSH_PACKET_TIMEOUT)          // backstop for waiting behind other packets
 
 class EXPORT SurfaceSerialHubClient : public IOService {
     OSDeclareAbstractStructors(SurfaceSerialHubClient);
@@ -215,7 +216,7 @@ private:
     bool            pm_ready {false};
     bool            stopping {false};
     bool            d3_closes_handle {false};   // _DSM: send D0 exit/entry notifications
-    UInt8           pending_requests {0};       // requests in waiting_list
+    UInt8           pending_requests {0};       // requests in waiting_list or waiting for their ACK
     UInt32          features {0};
     bool            known_model {false};
 
@@ -272,6 +273,7 @@ private:
     void completeInflightPacket(bool acked);
 
     void detachWaiter(WaitingRequest *w);
+    bool deadlinePassed(WaitingRequest *w);
 
     void retransmitTimeout(IOTimerEventSource *timer);
 

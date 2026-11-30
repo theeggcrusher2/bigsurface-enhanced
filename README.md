@@ -158,7 +158,9 @@ Laptop Studio) and `_L57` (Laptop 1/2). If lid wake does not work, point the `_P
   retransmission detection, event registrations restored after wake, and fixes for a use-after-free, a buffer overflow and
   several races between requests and responses
 - Surface Serial Hub timing like Linux: 1 s acknowledgement timeout with 3 tries, 3 s response timeout, at most 3 requests
-  waiting for a response, and requests that time out are sent again. Frames addressed to another target are ignored
+  waiting for a response or acknowledgement, and requests that time out are sent again. A packet's timeout starts when it
+  is sent, not while it waits behind others, so a slow packet no longer makes the next command run twice. Frames
+  addressed to another target are ignored
 - SAM's D0 exit/entry around sleep are only sent where the firmware asks for them (`_DSM` function 8, like Linux); the
   Laptop 5 does not
 - Keyboard and touchpad events are registered unsequenced and at the device's target id, like Linux `surface_hid`. The
@@ -168,8 +170,10 @@ Laptop Studio) and `_L57` (Laptop 1/2). If lid wake does not work, point the `_P
   across sleep and also sets the fan profile where needed; fan speed and thermal sensors on Surface Laptop 5/6
 - Battery like Linux `surface_battery`: replies are length checked, the battery information is read again on SAM's
   change event, the design capacity stands in for an unknown full capacity, unknown values are no longer converted as
-  numbers, and a single failed status request is retried after 5 s instead of replacing the battery with a fake full
-  one for good. Thermal sensors SAM lists but cannot read (the Laptop 5's virtual sensors) are left out
+  numbers, and a failed status request is retried after 5 s, then every 30 s, instead of replacing the battery with a fake
+  full one for good. The status bits only have to report OK once, like Linux. Thermal sensors SAM lists but cannot read
+  (the Laptop 5's virtual sensors) are left out. SAM's battery events can no longer be lost while an update is running,
+  and an unknown design voltage can no longer cause a division by zero
 - The performance mode is no longer forced to "Recommended" at start-up, SAM keeps its profile unless one is set
 - Keyboard/touchpad reports are queued instead of overwriting each other when several arrive at once, and keep the time
   they arrived at, so a burst does not make the pointer or scroll speed jump

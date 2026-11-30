@@ -140,14 +140,16 @@ IOReturn SurfaceBatteryNub::getBatteryConnection(UInt8 index, bool *connected) {
     if (received != sizeof(sta))
         return kIOReturnUnderrun;
 
-    // Linux does not use a battery device whose status bits do not all report OK
-    if ((sta & SSH_BAT_STA_OK) != SSH_BAT_STA_OK) {
+    // Like Linux' probe, the status bits have to report OK once before the battery is used,
+    // after that only the present bit counts
+    if (!sta_ok && (sta & SSH_BAT_STA_OK) != SSH_BAT_STA_OK) {
         if (!sta_warned)
             LOG("Battery %d does not work properly (STA 0x%x), ignoring it", index, sta);
         sta_warned = true;
         *connected = false;
         return kIOReturnSuccess;
     }
+    sta_ok = true;
     *connected = (sta & SSH_BAT_STA_PRESENT) != 0;
     return kIOReturnSuccess;
 }

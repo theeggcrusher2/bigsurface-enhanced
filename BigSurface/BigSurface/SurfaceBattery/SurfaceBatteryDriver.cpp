@@ -22,12 +22,12 @@ void SurfaceBatteryDriver::eventReceived(SurfaceBatteryNub *sender, SurfaceBatte
     switch (type) {
         case SurfaceBatteryInformationChanged:
             // Like Linux' spwr_battery_recheck_full(): re-read STA, BIX and BST
-            bix_fail = true;
+            OSBitOrAtomic(EventBatteryInformation, &events);
             break;
         case SurfaceAdaptorStatusChanged:
             // Linux' "battery update quirk": with a full battery SAM sends no BST event when the
             // adapter changes, and the state only changes a few seconds later
-            adapter_recheck = true;
+            OSBitOrAtomic(EventAdaptor, &events);
             break;
         case SurfaceBatteryStatusChanged:
             break;
@@ -64,6 +64,15 @@ bool SurfaceBatteryDriver::updateBatteryInformation() {
 void SurfaceBatteryDriver::updateBatteryStatus(IOInterruptEventSource *sender, int count) {
     if (!awake)
         return;
+
+    // Taken before anything is read: an event arriving later signals update_bst again
+    UInt32 ev = OSBitAndAtomic(0, &events);
+    if (ev & (EventBatteryInformation | EventResume))
+        bix_fail = true;
+    if (ev & EventResume)
+        trip_point_set = false;
+    if (ev & EventAdaptor)
+        adapter_recheck = true;
 
     UInt32 psr;
     bool connected = false;
@@ -104,9 +113,12 @@ void SurfaceBatteryDriver::updateBatteryStatus(IOInterruptEventSource *sender, i
 
     timer->setTimeoutMS(adapter_recheck ? BST_ADAPTER_RECHECK : BST_UPDATE_NORMAL);
     adapter_recheck = false;
+    update_failed = false;
     return;
 fail:
-    timer->setTimeoutMS(BST_UPDATE_RETRY);
+    // One quick retry, then the normal interval so a SAM without a battery is not kept busy
+    timer->setTimeoutMS(update_failed ? BST_UPDATE_NORMAL : BST_UPDATE_RETRY);
+    update_failed = true;
 }
 
 void SurfaceBatteryDriver::pollBatteryStatus(IOTimerEventSource *sender) {
@@ -399,11 +411,10 @@ IOReturn SurfaceBatteryDriver::setPowerState(unsigned long whichState, IOService
         }
     } else {
         if (!awake) {
+            OSBitOrAtomic(EventResume, &events);
             awake = true;
             timer->enable();
             update_bst->enable();
-            bix_fail = true;
-            trip_point_set = false;
             // Run the first update on our work loop, not on the power management thread
             update_bst->interruptOccurred(nullptr, this, 0);
             if (thermal_timer) {

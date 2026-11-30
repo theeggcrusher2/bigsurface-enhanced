@@ -434,7 +434,9 @@ IOReturn SurfaceSerialHubDriver::submitRequestGated(Request *rq) {
         return kIOReturnNotReady;
     if (rq->payload_len > SSH_RX_BUF_SIZE - SSH_MSG_LEN(sizeof(SurfaceSerialCommand)))
         return kIOReturnNoSpace;
-    if (rq->wait && waitForRequestSlot(rq) != kIOReturnSuccess)
+    // Like Linux, requests count as pending until answered, or until ACKed if no answer is expected
+    bool counted = rq->wait || rq->ack;
+    if (counted && waitForRequestSlot(rq) != kIOReturnSuccess)
         return kIOReturnNotReady;
 
     UInt16 payload_len = sizeof(SurfaceSerialCommand) + rq->payload_len;
@@ -471,19 +473,21 @@ IOReturn SurfaceSerialHubDriver::submitRequestGated(Request *rq) {
         w.buffer_len = rq->buffer_len;
         enqueue(&waiting_list, &w.entry);
         w.queued = true;
-        pending_requests++;
         /*
-         * Like Linux, the response timeout only starts once the packet was ACKed; until then
-         * the request may wait behind other packets and their retransmissions.
+         * Like Linux, the response timeout only starts once the packet was ACKed, and the packet
+         * timeout once it is sent (transmitNextPacket()); until then the request may wait behind
+         * other packets and their retransmissions.
          */
         w.acked = !rq->seq;
-        clock_interval_to_deadline(rq->seq ? SSH_PACKET_TIMEOUT : SSH_RESPONSE_TIMEOUT, kMillisecondScale, &w.deadline);
+        clock_interval_to_deadline(rq->seq ? SSH_TX_QUEUE_TIMEOUT : SSH_RESPONSE_TIMEOUT, kMillisecondScale, &w.deadline);
         pkt->waiter = &w;
     } else if (rq->ack) {
         // Only the ACK is awaited, the waiter is not in waiting_list
-        clock_interval_to_deadline(SSH_PACKET_TIMEOUT, kMillisecondScale, &w.deadline);
+        clock_interval_to_deadline(SSH_TX_QUEUE_TIMEOUT, kMillisecondScale, &w.deadline);
         pkt->waiter = &w;
     }
+    if (counted)
+        pending_requests++;
 
     if (rq->seq) {
         enqueue(&tx_queue, &pkt->entry);
@@ -495,20 +499,20 @@ IOReturn SurfaceSerialHubDriver::submitRequestGated(Request *rq) {
         delete pkt;
         if (ret != kIOReturnSuccess) {
             LOG("Sending NSQ command failed for tc %x, cid %x!", rq->tc, rq->cid);
-            if (w.queued) {
+            if (w.queued)
                 remqueue(&w.entry);
+            if (counted)
                 releasePending();
-            }
             return ret;
         }
     }
 
     if (rq->ack && !rq->wait) {
-        while (!w.acked && !w.tx_failed) {
-            if (command_gate->commandSleep(&w, w.deadline, THREAD_UNINT) == THREAD_TIMED_OUT)
-                break;
-        }
+        // Ends when the packet was ACKed or given up (also by flushGated())
+        while (!w.acked && !w.tx_failed && !deadlinePassed(&w))
+            command_gate->commandSleep(&w, w.deadline, THREAD_UNINT);
         detachWaiter(&w);
+        releasePending();
         if (w.acked)
             return kIOReturnSuccess;
         return awake || rq->force ? kIOReturnTimeout : kIOReturnAborted;
@@ -517,15 +521,9 @@ IOReturn SurfaceSerialHubDriver::submitRequestGated(Request *rq) {
         return kIOReturnSuccess;
 
     // Ends when the response arrived, the packet was given up, or flushGated() dropped the request
-    while (!w.completed && w.queued && !w.tx_failed) {
-        // The deadline moves when the packet is ACKed, which also wakes us up
-        if (command_gate->commandSleep(&w, w.deadline, THREAD_UNINT) == THREAD_TIMED_OUT) {
-            UInt64 now;
-            clock_get_uptime(&now);
-            if (now >= w.deadline)
-                break;
-        }
-    }
+    // The deadline moves when the packet is sent and when it is ACKed, then we sleep again
+    while (!w.completed && w.queued && !w.tx_failed && !deadlinePassed(&w))
+        command_gate->commandSleep(&w, w.deadline, THREAD_UNINT);
     detachWaiter(&w);
     if (!w.completed) {
         if (w.queued) {
@@ -536,6 +534,12 @@ IOReturn SurfaceSerialHubDriver::submitRequestGated(Request *rq) {
     }
     rq->received_len = w.received_len;
     return kIOReturnSuccess;
+}
+
+bool SurfaceSerialHubDriver::deadlinePassed(WaitingRequest *w) {
+    UInt64 now;
+    clock_get_uptime(&now);
+    return now >= w->deadline;
 }
 
 void SurfaceSerialHubDriver::detachWaiter(WaitingRequest *w) {
@@ -563,6 +567,9 @@ void SurfaceSerialHubDriver::transmitNextPacket() {
         queue_remove_first(&tx_queue, pkt, Packet *, entry);
         tx_inflight = pkt;
         pkt->tries = 1;
+        // Like Linux, the packet timeout starts with its first transmission, not when it was queued
+        if (pkt->waiter)
+            clock_interval_to_deadline(SSH_PACKET_TIMEOUT, kMillisecondScale, &pkt->waiter->deadline);
         if (!uart_controller || uart_controller->transmitData(pkt->buffer, pkt->len) != kIOReturnSuccess)
             DBG_LOG("Sending SEQ packet %d failed, will retry", pkt->seq_id);
         retransmit_timer->setTimeoutMS(SSH_ACK_TIMEOUT);

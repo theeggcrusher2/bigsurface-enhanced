@@ -84,7 +84,9 @@ bool SurfaceBattery::updateStatus(UInt32 *bst) {
     }
 	IOSimpleLockUnlock(batteryInfoLock);
     
-    UInt32 defaultRate = 5000*1000 / st.designVoltage;  // 5w
+	UInt32 defaultRate = 5000*1000 / st.designVoltage;  // 5w
+	if (!defaultRate)       // divisor below, a bogus design voltage must not panic
+		defaultRate = 1;
 	st.state = bst[BSTState];
 	st.presentRate = bst[BSTPresentRate];
 	st.remainingCapacity = bst[BSTRemainingCapacity];

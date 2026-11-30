@@ -104,8 +104,18 @@ private:
     
     bool    awake {false};
     bool    power_connected {true};
+    // Set from other threads (SSH work loop, power management), taken by updateBatteryStatus()
+    enum : UInt32 {
+        EventBatteryInformation = BIT(0),   // re-read BIX
+        EventAdaptor            = BIT(1),   // check the state again soon
+        EventResume             = BIT(2),   // re-read BIX and re-arm the trip point
+    };
+    volatile UInt32 events {0};
+
+    // Only used on our work loop
     bool    bix_fail {true};        // BIX has to be (re-)read
     bool    adapter_recheck {false};
+    bool    update_failed {false};
     bool    trip_point_set {false};
     UInt32  thermal_ticks {0};
 
